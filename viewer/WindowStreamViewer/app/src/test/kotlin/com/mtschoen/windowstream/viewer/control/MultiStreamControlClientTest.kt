@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -722,4 +723,372 @@ class MultiStreamControlClientTest {
         assertEquals(connectError, tcpFailed.cause)
     }
 
+    // ─── Write-side transport failure ─────────────────────────────────────────────
+    //
+    // Killing the server mid-stream makes the next control-plane WRITE throw
+    // (SocketException: Broken pipe), which used to escape the heartbeat coroutine and
+    // take the viewer process down with it. These tests drive that path through a fake
+    // socket whose output stream fails after the handshake.
+
+    /**
+     * An [InputStream] fed from a queue, so a test can supply exactly the frames the client
+     * should read and then park the reader thread the way a live but idle socket would.
+     * Push [signalEndOfStream] to let the reader loop exit cleanly at teardown.
+     */
+    private class QueueBackedInputStream : java.io.InputStream() {
+        private val queuedBytes = java.util.concurrent.LinkedBlockingQueue<Int>()
+        private var reachedEnd = false
+
+        fun push(data: ByteArray) {
+            data.forEach { queuedBytes.put(it.toInt() and 0xFF) }
+        }
+
+        fun signalEndOfStream() {
+            queuedBytes.put(END_OF_STREAM)
+        }
+
+        override fun read(): Int {
+            if (reachedEnd) return END_OF_STREAM
+            val value: Int = queuedBytes.take()
+            if (value == END_OF_STREAM) {
+                reachedEnd = true
+                return END_OF_STREAM
+            }
+            return value
+        }
+
+        private companion object {
+            const val END_OF_STREAM = -1
+        }
+    }
+
+    /**
+     * An [OutputStream] that accepts [framesBeforeFailure] complete frames and then fails
+     * every write, reproducing a server that died after the handshake. Frames are counted by
+     * [flush], which [LengthPrefixFraming.writeFrame] calls exactly once per frame.
+     */
+    private class BrokenPipeOutputStream(
+        private val framesBeforeFailure: Int
+    ) : java.io.OutputStream() {
+        private val completedFrames = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedWriteAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+        private fun failIfBroken() {
+            if (completedFrames.get() >= framesBeforeFailure) {
+                failedWriteAttempts.incrementAndGet()
+                throw java.net.SocketException("Broken pipe")
+            }
+        }
+
+        override fun write(byteValue: Int) = failIfBroken()
+
+        override fun write(buffer: ByteArray, offset: Int, length: Int) = failIfBroken()
+
+        override fun flush() {
+            completedFrames.incrementAndGet()
+        }
+    }
+
+    /** A [Socket] backed by the streams above; never actually connected. */
+    private class FakeSocket(
+        private val fakeInput: java.io.InputStream,
+        private val fakeOutput: java.io.OutputStream
+    ) : Socket() {
+        val closeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        override fun getInputStream(): java.io.InputStream = fakeInput
+        override fun getOutputStream(): java.io.OutputStream = fakeOutput
+        // An unconnected Socket throws here; the client sets this right after connecting.
+        override fun setTcpNoDelay(on: Boolean) = Unit
+        override fun close() {
+            closeCount.incrementAndGet()
+        }
+    }
+
+    private fun frameBytesOf(message: ControlMessage): ByteArray {
+        val buffer = java.io.ByteArrayOutputStream()
+        writeMessage(buffer, message)
+        return buffer.toByteArray()
+    }
+
+    /**
+     * Drives a heartbeat write into a dead socket and asserts the failure is reported as a
+     * TRANSPORT_FAILURE rather than escaping the coroutine.
+     *
+     * The heartbeat clock is injected and frozen so the heartbeat cannot fire until the test
+     * has subscribed to [MultiStreamControlConnection.incoming]; nothing here asserts on
+     * elapsed wall-clock time.
+     */
+    @Test
+    fun `heartbeat write failure emits TRANSPORT_FAILURE once without crashing the scope`() =
+        runBlocking {
+            val uncaughtFailures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+                uncaughtFailures.add(throwable)
+            }
+            val scope = CoroutineScope(
+                Dispatchers.IO + kotlinx.coroutines.SupervisorJob() + exceptionHandler
+            )
+
+            val fakeInput = QueueBackedInputStream()
+            fakeInput.push(
+                frameBytesOf(
+                    ControlMessage.ServerHello(serverVersion = 2, udpPort = 5000, windows = emptyList())
+                )
+            )
+            // HELLO and VIEWER_READY complete the handshake; the heartbeat is the third frame.
+            val fakeOutput = BrokenPipeOutputStream(framesBeforeFailure = 2)
+            val fakeSocket = FakeSocket(fakeInput, fakeOutput)
+
+            val heartbeatClockMilliseconds = java.util.concurrent.atomic.AtomicLong(0)
+            val client = MultiStreamControlClient(
+                host = "unused",
+                port = 0,
+                displayCapabilities = capabilities,
+                heartbeatSchedulerFactory = {
+                    HeartbeatScheduler(
+                        sendInterval = 2.seconds,
+                        silenceTimeout = 120.seconds,
+                        currentTimeMilliseconds = { heartbeatClockMilliseconds.get() }
+                    )
+                },
+                socketFactory = { _, _ -> fakeSocket }
+            )
+
+            try {
+                val connection = client.connect(scope)
+
+                val errors = java.util.concurrent.CopyOnWriteArrayList<ControlMessage.ErrorMessage>()
+                val collectorJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    connection.incoming
+                        .filter { it is ControlMessage.ErrorMessage }
+                        .collect { errors.add(it as ControlMessage.ErrorMessage) }
+                }
+
+                // Subscribed: let the heartbeat interval elapse so the next tick sends.
+                heartbeatClockMilliseconds.set(3_000)
+
+                withTimeout(10.seconds) {
+                    while (errors.none { it.code == "TRANSPORT_FAILURE" }) {
+                        delay(10)
+                    }
+                }
+
+                // A user-initiated send after the socket is dead fails cleanly for its caller
+                // and does not report a second transport failure.
+                val sendResult = runCatching {
+                    connection.send(ControlMessage.RequestKeyframe(streamId = 1))
+                }
+                assertTrue(sendResult.isFailure, "send on a dead socket should fail its caller")
+                assertTrue(sendResult.exceptionOrNull() is IOException)
+
+                assertEquals(
+                    1,
+                    errors.count { it.code == "TRANSPORT_FAILURE" },
+                    "TRANSPORT_FAILURE should be reported once, not once per failed write"
+                )
+                assertEquals(1, fakeSocket.closeCount.get(), "the socket should be closed once")
+                assertTrue(
+                    uncaughtFailures.isEmpty(),
+                    "no exception may escape the scope, got: $uncaughtFailures"
+                )
+
+                collectorJob.cancelAndJoin()
+            } finally {
+                fakeInput.signalEndOfStream()
+                scope.cancel()
+            }
+            Unit
+        }
+
+    /**
+     * Two windows opened at once, the second refused. The server's ERROR carries no windowId, so
+     * it is correlated by request order; routing it to "some registered mailbox" instead handed
+     * window 2's refusal to window 1, which consumed it as its own answer, dropped its real
+     * STREAM_STARTED, and left window 2 waiting forever. Reopening N windows after a reconnect
+     * does exactly this, so it matters.
+     */
+    @Test
+    fun `a refusal answers the window that was refused, not the first one pending`() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.IO)
+        val firstWindowId = 11UL
+        val secondWindowId = 22UL
+
+        // Which OPEN_STREAM the server saw first. The two client coroutines race to write, so the
+        // test reads the order off the wire rather than assuming one.
+        val answeredFirst = CompletableDeferred<ULong>()
+
+        val (serverSocket, serverJob) = startFakeServer(scope) { _, input, output ->
+            // Both OPEN_STREAMs arrive before either is answered, which is what makes the
+            // mailboxes overlap and the correlation matter.
+            val firstRequest = readMessage(input) as ControlMessage.OpenStream
+            val secondRequest = readMessage(input) as ControlMessage.OpenStream
+            answeredFirst.complete(firstRequest.windowId)
+
+            // The first request succeeds, the second is refused - in request order, as the
+            // coordinator answers them.
+            writeMessage(
+                output,
+                ControlMessage.StreamStarted(
+                    streamId = 1,
+                    windowId = firstRequest.windowId,
+                    width = 1920,
+                    height = 1080,
+                    framesPerSecond = 60,
+                    codec = "h264"
+                )
+            )
+            writeMessage(
+                output,
+                ControlMessage.ErrorMessage(
+                    "WINDOW_NOT_FOUND",
+                    "window ${secondRequest.windowId} not found"
+                )
+            )
+            delay(5_000)
+        }
+
+        try {
+            val connection = clientFor(serverSocket.localPort).connect(scope)
+
+            val firstEvent = scope.async {
+                withTimeout(10.seconds) { connection.openStream(firstWindowId, scope).first() }
+            }
+            val secondEvent = scope.async {
+                withTimeout(10.seconds) { connection.openStream(secondWindowId, scope).first() }
+            }
+
+            val eventsByWindowId: Map<ULong, StreamLifecycleEvent> = mapOf(
+                firstWindowId to firstEvent.await(),
+                secondWindowId to secondEvent.await()
+            )
+            val openedWindowId: ULong = withTimeout(10.seconds) { answeredFirst.await() }
+            val refusedWindowId: ULong =
+                if (openedWindowId == firstWindowId) secondWindowId else firstWindowId
+
+            val opened = eventsByWindowId.getValue(openedWindowId)
+            val refused = eventsByWindowId.getValue(refusedWindowId)
+
+            assertTrue(
+                opened is StreamLifecycleEvent.Opened,
+                "window $openedWindowId was answered first and should be Opened, got $opened"
+            )
+            assertEquals(openedWindowId, (opened as StreamLifecycleEvent.Opened).windowId)
+            assertTrue(
+                refused is StreamLifecycleEvent.Refused,
+                "window $refusedWindowId was the refused one, got $refused"
+            )
+            assertEquals("WINDOW_NOT_FOUND", (refused as StreamLifecycleEvent.Refused).errorCode)
+        } finally {
+            serverJob.cancel()
+            runCatching { serverSocket.close() }
+            scope.cancel()
+        }
+        Unit
+    }
+
+    /**
+     * A server shut down cleanly gives the reader EOF rather than an exception. That is still a
+     * loss from the viewer's side, so it must report TRANSPORT_FAILURE instead of going quiet
+     * until the heartbeat notices seconds later.
+     */
+    @Test
+    fun `a clean server close reports TRANSPORT_FAILURE from the reader`() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.IO)
+        val fakeInput = QueueBackedInputStream()
+        fakeInput.push(
+            frameBytesOf(
+                ControlMessage.ServerHello(serverVersion = 2, udpPort = 5000, windows = emptyList())
+            )
+        )
+        val fakeOutput = BrokenPipeOutputStream(framesBeforeFailure = Int.MAX_VALUE)
+        val fakeSocket = FakeSocket(fakeInput, fakeOutput)
+
+        val client = MultiStreamControlClient(
+            host = "unused",
+            port = 0,
+            displayCapabilities = capabilities,
+            heartbeatSchedulerFactory = {
+                HeartbeatScheduler(
+                    sendInterval = 600.seconds,
+                    silenceTimeout = 1_200.seconds,
+                    currentTimeMilliseconds = { 0L }
+                )
+            },
+            socketFactory = { _, _ -> fakeSocket }
+        )
+
+        try {
+            val connection = client.connect(scope)
+            val failure = scope.async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(10.seconds) {
+                    connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
+                }
+            }
+            // The server hangs up.
+            fakeInput.signalEndOfStream()
+
+            val error = failure.await() as ControlMessage.ErrorMessage
+            assertEquals("TRANSPORT_FAILURE", error.code)
+            assertEquals(1, fakeSocket.closeCount.get())
+        } finally {
+            scope.cancel()
+        }
+        Unit
+    }
+
+    /**
+     * openStream sends OPEN_STREAM from inside its own coroutine. On a dead socket that write
+     * throws, which must surface as a Refused event rather than an uncaught failure.
+     */
+    @Test
+    fun `openStream on a dead socket refuses the stream instead of crashing the scope`() =
+        runBlocking {
+            val uncaughtFailures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+                uncaughtFailures.add(throwable)
+            }
+            val scope = CoroutineScope(
+                Dispatchers.IO + kotlinx.coroutines.SupervisorJob() + exceptionHandler
+            )
+
+            val fakeInput = QueueBackedInputStream()
+            fakeInput.push(
+                frameBytesOf(
+                    ControlMessage.ServerHello(serverVersion = 2, udpPort = 5000, windows = emptyList())
+                )
+            )
+            val fakeOutput = BrokenPipeOutputStream(framesBeforeFailure = 2)
+            val fakeSocket = FakeSocket(fakeInput, fakeOutput)
+
+            val client = MultiStreamControlClient(
+                host = "unused",
+                port = 0,
+                displayCapabilities = capabilities,
+                heartbeatSchedulerFactory = {
+                    HeartbeatScheduler(
+                        sendInterval = 600.seconds,
+                        silenceTimeout = 1_200.seconds,
+                        currentTimeMilliseconds = { 0L }
+                    )
+                },
+                socketFactory = { _, _ -> fakeSocket }
+            )
+
+            try {
+                val connection = client.connect(scope)
+                val event: StreamLifecycleEvent = withTimeout(10.seconds) {
+                    connection.openStream(windowId = 7UL, scope = scope).first()
+                }
+                assertTrue(event is StreamLifecycleEvent.Refused, "expected Refused but got $event")
+                assertEquals("TRANSPORT_FAILURE", (event as StreamLifecycleEvent.Refused).errorCode)
+                assertTrue(
+                    uncaughtFailures.isEmpty(),
+                    "no exception may escape the scope, got: $uncaughtFailures"
+                )
+            } finally {
+                fakeInput.signalEndOfStream()
+                scope.cancel()
+            }
+            Unit
+        }
 }

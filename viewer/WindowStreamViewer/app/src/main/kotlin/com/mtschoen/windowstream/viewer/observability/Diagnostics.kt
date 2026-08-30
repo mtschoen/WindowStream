@@ -51,6 +51,14 @@ object Diagnostics {
             is PipelineEvent.TcpConnecting -> { put("host", event.host); put("port", event.port) }
             is PipelineEvent.TcpConnected -> put("durationMs", event.durationMs)
             is PipelineEvent.TcpConnectFailed -> { put("host", event.host); put("port", event.port) }
+            is PipelineEvent.ConnectionLost -> put("reason", event.reason)
+            is PipelineEvent.ReconnectScheduled -> {
+                put("attemptNumber", event.attemptNumber); put("delayMs", event.delayMs)
+            }
+            is PipelineEvent.Reconnected -> put("hostname", event.hostname)
+            is PipelineEvent.WindowsReopened -> {
+                put("reopenedCount", event.reopenedCount); put("missingCount", event.missingCount)
+            }
             is PipelineEvent.ServerHelloReceived -> {
                 put("windowCount", event.windowCount); put("udpPort", event.udpPort)
             }

@@ -8,14 +8,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.net.InetAddress
+import java.io.EOFException
+import java.io.IOException
 import java.net.Socket
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -73,13 +76,22 @@ class MultiStreamControlConnection internal constructor(
     private val writeLock: Any,
     private val sendMessageLambda: suspend (ControlMessage) -> Unit,
     private val windowMailboxes: MutableMap<ULong, Channel<ControlMessage>>,
+    private val pendingOpenStreamWindowIds: ArrayDeque<ULong>,
     private val streamMailboxes: MutableMap<Int, Channel<StreamLifecycleEvent>>,
     private val mailboxLock: Mutex,
+    private val transportFailureReporter: TransportFailureReporter,
     val serverHello: ControlMessage.ServerHello,
     val viewerUdpPort: Int
 ) {
     /** Every server-initiated message. Replay = 0; collect before calling [openStream]. */
     val incoming: Flow<ControlMessage> = incomingShared.asSharedFlow()
+
+    /**
+     * The failure that ended this connection, or null while it is alive. Latches, so a subscriber
+     * that arrives after the connection died still sees it. This is the signal to reconnect off:
+     * the equivalent [incoming] emission is dropped entirely when nothing is subscribed yet.
+     */
+    val failure: StateFlow<ControlMessage.ErrorMessage?> get() = transportFailureReporter.failure
 
     /** Sends a control message to the server. */
     suspend fun send(message: ControlMessage) {
@@ -106,12 +118,36 @@ class MultiStreamControlConnection internal constructor(
         scope.launch {
             // Register window mailbox before sending to avoid a race.
             val windowMailbox = Channel<ControlMessage>(capacity = 1)
-            mailboxLock.withLock { windowMailboxes[windowId] = windowMailbox }
+            mailboxLock.withLock {
+                windowMailboxes[windowId] = windowMailbox
+                pendingOpenStreamWindowIds.addLast(windowId)
+            }
 
-            sendMessageLambda(ControlMessage.OpenStream(windowId = windowId))
+            try {
+                sendMessageLambda(ControlMessage.OpenStream(windowId = windowId))
+            } catch (ioException: IOException) {
+                // The socket died before the request went out. Report it so the viewer starts
+                // reconnecting now rather than on the next heartbeat, drop the mailbox nobody
+                // will fill, and refuse the stream instead of leaving this coroutine to die
+                // uncaught.
+                mailboxLock.withLock {
+                    windowMailboxes.remove(windowId)
+                    pendingOpenStreamWindowIds.remove(windowId)
+                }
+                transportFailureReporter.report(ioException)
+                lifecycleChannel.send(
+                    StreamLifecycleEvent.Refused(
+                        errorCode = TransportFailureReporter.TRANSPORT_FAILURE_CODE,
+                        message = ioException.message ?: "io error"
+                    )
+                )
+                lifecycleChannel.close()
+                return@launch
+            }
 
+            // The reader has already retired this request from windowMailboxes and the pending
+            // queue by the time it delivers here, so there is nothing to clean up.
             val response: ControlMessage = windowMailbox.receive()
-            mailboxLock.withLock { windowMailboxes.remove(windowId) }
 
             when (response) {
                 is ControlMessage.StreamStarted -> {
@@ -217,9 +253,10 @@ class MultiStreamControlClient(
             currentTimeMilliseconds = { System.currentTimeMillis() }
         )
     },
-    private val socketFactory: (String, Int) -> Socket = { socketHost, socketPort ->
-        Socket(InetAddress.getByName(socketHost), socketPort)
-    }
+    private val connectTimeoutMilliseconds: Int =
+        TimeoutAwareSocketFactory.DEFAULT_CONNECT_TIMEOUT_MILLISECONDS,
+    private val socketFactory: (String, Int) -> Socket =
+        TimeoutAwareSocketFactory(connectTimeoutMilliseconds)
 ) {
     /**
      * Opens the TCP connection, completes the HELLO/SERVER_HELLO handshake, and returns a
@@ -246,12 +283,28 @@ class MultiStreamControlClient(
             )
             val writeLock = Any()
 
+            val transportFailureReporter = TransportFailureReporter(
+                incoming = incomingShared,
+                closeConnection = { socket.close() }
+            )
+
+            /**
+             * Writes one frame. A dead socket throws here, which is reported as a transport
+             * failure before the exception is handed back to the caller: a write failure is
+             * how the viewer learns the server is gone, and it must never escape as an
+             * uncaught coroutine exception.
+             */
             suspend fun sendMessage(message: ControlMessage) = withContext(Dispatchers.IO) {
                 val payload: ByteArray = ProtocolSerialization.json
                     .encodeToString(ControlMessage.serializer(), message)
                     .toByteArray(Charsets.UTF_8)
-                synchronized(writeLock) {
-                    LengthPrefixFraming.writeFrame(output, payload)
+                try {
+                    synchronized(writeLock) {
+                        LengthPrefixFraming.writeFrame(output, payload)
+                    }
+                } catch (ioException: IOException) {
+                    transportFailureReporter.report(ioException)
+                    throw ioException
                 }
             }
 
@@ -265,6 +318,9 @@ class MultiStreamControlClient(
 
             // Mailbox state shared between the reader coroutine and connection methods.
             val windowMailboxes: MutableMap<ULong, Channel<ControlMessage>> = mutableMapOf()
+            // OPEN_STREAM requests still awaiting a response, oldest first. The server answers
+            // them in order, which is the only way to correlate an ERROR back to its request.
+            val pendingOpenStreamWindowIds: ArrayDeque<ULong> = ArrayDeque()
             val streamMailboxes: MutableMap<Int, Channel<StreamLifecycleEvent>> = mutableMapOf()
             val mailboxLock = Mutex()
 
@@ -304,8 +360,14 @@ class MultiStreamControlClient(
                         // subscriber does.
                         when (message) {
                             is ControlMessage.StreamStarted -> {
-                                val mailbox: Channel<ControlMessage>? =
-                                    mailboxLock.withLock { windowMailboxes[message.windowId] }
+                                // STREAM_STARTED carries the windowId, so it correlates exactly.
+                                // The reader retires the request here rather than leaving it to
+                                // the openStream coroutine, so the pending queue below can never
+                                // contain a request that has already been answered.
+                                val mailbox: Channel<ControlMessage>? = mailboxLock.withLock {
+                                    pendingOpenStreamWindowIds.remove(message.windowId)
+                                    windowMailboxes.remove(message.windowId)
+                                }
                                 if (mailbox != null) {
                                     mailbox.trySend(message)
                                 }
@@ -337,43 +399,62 @@ class MultiStreamControlClient(
                                 )
                             }
                             is ControlMessage.ErrorMessage -> {
-                                // Errors during an OPEN_STREAM are delivered to the pending
-                                // window mailbox (if any); otherwise fall through to incomingShared.
-                                var routed = false
-                                mailboxLock.withLock {
-                                    val firstMailbox = windowMailboxes.values.firstOrNull()
-                                    if (firstMailbox != null) {
-                                        firstMailbox.trySend(message)
-                                        routed = true
-                                    }
+                                // The server's ERROR carries only a code and a message, with no
+                                // windowId to correlate on (it interpolates the id into the human
+                                // text, which is far too brittle to parse). The coordinator does
+                                // handle OPEN_STREAM requests in order, though, so an error
+                                // answers the OLDEST request still outstanding. Taking the head of
+                                // an explicit FIFO is what makes that correct when several windows
+                                // are opened at once - picking "some registered mailbox" instead
+                                // handed window N's refusal to window 1, which then consumed it as
+                                // its own answer and left window N waiting forever.
+                                val mailbox: Channel<ControlMessage>? = mailboxLock.withLock {
+                                    val oldest: ULong? = pendingOpenStreamWindowIds.removeFirstOrNull()
+                                    oldest?.let { windowMailboxes.remove(it) }
                                 }
-                                if (!routed) {
+                                if (mailbox != null) {
+                                    mailbox.trySend(message)
+                                } else {
                                     incomingShared.emit(message)
                                 }
                             }
                             else -> incomingShared.emit(message)
                         }
                     }
-                } catch (throwable: Throwable) {
-                    incomingShared.emit(
-                        ControlMessage.ErrorMessage(
-                            "TRANSPORT_FAILURE",
-                            throwable.message ?: "io error"
-                        )
+                    // Falling out of the loop means readFrame hit EOF: the server closed the
+                    // control connection. That is a loss from the viewer's side even though
+                    // nothing threw, so report it rather than going quiet until the heartbeat
+                    // notices seconds later.
+                    transportFailureReporter.report(
+                        EOFException("server closed the control connection")
                     )
+                } catch (cancellation: CancellationException) {
+                    // The connection is being closed deliberately; that is not a failure.
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    transportFailureReporter.report(throwable)
                 }
             }
 
             val heartbeatJob = scope.launch(Dispatchers.IO) {
-                heartbeatScheduler.run(
-                    sendHeartbeat = { sendMessage(ControlMessage.Heartbeat) },
-                    onTimeout = {
-                        incomingShared.emit(
-                            ControlMessage.ErrorMessage("HEARTBEAT_TIMEOUT", "server silent > 6s")
-                        )
-                        runCatching { socket.close() }
-                    }
-                )
+                try {
+                    heartbeatScheduler.run(
+                        sendHeartbeat = { sendMessage(ControlMessage.Heartbeat) },
+                        // Routed through the reporter so a silent server latches like any other
+                        // death; the reporter closes the socket too.
+                        onTimeout = {
+                            transportFailureReporter.report(
+                                TransportFailureReporter.HEARTBEAT_TIMEOUT_CODE,
+                                "server silent > 6s"
+                            )
+                        }
+                    )
+                } catch (ioException: IOException) {
+                    // sendMessage already reported the transport failure and closed the socket.
+                    // Without this the write failure would escape the coroutine and, on Android,
+                    // reach the default handler and kill the viewer process.
+                    Unit
+                }
             }
 
             MultiStreamControlConnection(
@@ -384,8 +465,10 @@ class MultiStreamControlClient(
                 writeLock = writeLock,
                 sendMessageLambda = ::sendMessage,
                 windowMailboxes = windowMailboxes,
+                pendingOpenStreamWindowIds = pendingOpenStreamWindowIds,
                 streamMailboxes = streamMailboxes,
                 mailboxLock = mailboxLock,
+                transportFailureReporter = transportFailureReporter,
                 serverHello = serverHello,
                 viewerUdpPort = viewerUdpPort
             )

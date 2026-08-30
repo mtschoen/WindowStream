@@ -32,6 +32,40 @@ class PipelineEventTest {
     }
 
     @Test
+    fun `ConnectionLost is WARNING and carries the reason`() {
+        val event = PipelineEvent.ConnectionLost(reason = "TRANSPORT_FAILURE")
+        assertEquals(Severity.WARNING, event.severity)
+        assertNull(event.streamId)
+        assertEquals("TRANSPORT_FAILURE", event.reason)
+    }
+
+    @Test
+    fun `ReconnectScheduled carries the attempt number and delay`() {
+        val event = PipelineEvent.ReconnectScheduled(attemptNumber = 3, delayMs = 4_000L)
+        assertEquals(Severity.INFO, event.severity)
+        assertNull(event.streamId)
+        assertEquals(3, event.attemptNumber)
+        assertEquals(4_000L, event.delayMs)
+    }
+
+    @Test
+    fun `Reconnected carries the hostname`() {
+        val event = PipelineEvent.Reconnected(hostname = "chonkers")
+        assertEquals(Severity.INFO, event.severity)
+        assertNull(event.streamId)
+        assertEquals("chonkers", event.hostname)
+    }
+
+    @Test
+    fun `WindowsReopened carries the reopened and missing counts`() {
+        val event = PipelineEvent.WindowsReopened(reopenedCount = 2, missingCount = 1)
+        assertEquals(Severity.INFO, event.severity)
+        assertNull(event.streamId)
+        assertEquals(2, event.reopenedCount)
+        assertEquals(1, event.missingCount)
+    }
+
+    @Test
     fun `DiscoveryResultReceived carries hostname address port`() {
         val event = PipelineEvent.DiscoveryResultReceived(
             hostname = "chonkers",

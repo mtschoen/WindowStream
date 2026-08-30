@@ -284,6 +284,46 @@ class ViewerStateReducerTest {
     }
 
     @Test
+    fun `ConnectionLost marks the connection failed and drops every stream row`() {
+        val reducer = ViewerStateReducer()
+        reducer.apply(PipelineEvent.TcpConnected(durationMs = 10))
+        reducer.apply(PipelineEvent.OpenStreamSent(windowId = 7UL))
+        reducer.apply(PipelineEvent.StreamOpened(sid = 1, width = 1920, height = 1080))
+        reducer.apply(PipelineEvent.ConnectionLost(reason = "TRANSPORT_FAILURE"))
+        assertEquals(StageStatus.Error, reducer.state.tcpConnect)
+        assertEquals("TRANSPORT_FAILURE", reducer.state.tcpConnectError)
+        assertTrue(reducer.state.streams.isEmpty())
+    }
+
+    @Test
+    fun `ReconnectScheduled records the pending attempt number`() {
+        val reducer = ViewerStateReducer()
+        reducer.apply(PipelineEvent.ReconnectScheduled(attemptNumber = 3, delayMs = 4_000))
+        assertEquals(StageStatus.InProgress, reducer.state.tcpConnect)
+        assertEquals(3, reducer.state.reconnectAttempt)
+    }
+
+    @Test
+    fun `Reconnected clears the failure and the attempt counter`() {
+        val reducer = ViewerStateReducer()
+        reducer.apply(PipelineEvent.ConnectionLost(reason = "HEARTBEAT_TIMEOUT"))
+        reducer.apply(PipelineEvent.ReconnectScheduled(attemptNumber = 1, delayMs = 1_000))
+        reducer.apply(PipelineEvent.Reconnected(hostname = "chonkers"))
+        assertEquals(StageStatus.Ok, reducer.state.tcpConnect)
+        assertNull(reducer.state.tcpConnectError)
+        assertEquals(0, reducer.state.reconnectAttempt)
+        assertEquals("chonkers", reducer.state.discoveredServer)
+    }
+
+    @Test
+    fun `WindowsReopened leaves the state board untouched`() {
+        val reducer = ViewerStateReducer()
+        val before = reducer.state
+        reducer.apply(PipelineEvent.WindowsReopened(reopenedCount = 2, missingCount = 1))
+        assertEquals(before, reducer.state)
+    }
+
+    @Test
     fun `StageStatus enum covers all five states`() {
         val states = StageStatus.entries
         assertEquals(5, states.size)

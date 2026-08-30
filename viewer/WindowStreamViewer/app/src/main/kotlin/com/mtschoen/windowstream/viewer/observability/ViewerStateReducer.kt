@@ -25,6 +25,8 @@ data class ViewerState(
     val serverHello: StageStatus = StageStatus.Pending,
     val windowCount: Int = 0,
     val streams: Map<Int, StreamRowState> = emptyMap(),
+    /** Reconnect attempt currently pending; 0 while the connection is healthy. */
+    val reconnectAttempt: Int = 0,
 )
 
 class ViewerStateReducer {
@@ -44,6 +46,23 @@ class ViewerStateReducer {
             is PipelineEvent.TcpConnectFailed -> state.copy(
                 tcpConnect = StageStatus.Error,
                 tcpConnectError = event.cause.message,
+            )
+            // Losing the control connection kills every stream with it, so the per-stream rows
+            // are dropped rather than left showing stale Ok stages while nothing is arriving.
+            is PipelineEvent.ConnectionLost -> state.copy(
+                tcpConnect = StageStatus.Error,
+                tcpConnectError = event.reason,
+                streams = emptyMap(),
+            )
+            is PipelineEvent.ReconnectScheduled -> state.copy(
+                tcpConnect = StageStatus.InProgress,
+                reconnectAttempt = event.attemptNumber,
+            )
+            is PipelineEvent.Reconnected -> state.copy(
+                tcpConnect = StageStatus.Ok,
+                tcpConnectError = null,
+                reconnectAttempt = 0,
+                discoveredServer = event.hostname,
             )
             is PipelineEvent.ServerHelloReceived -> state.copy(
                 serverHello = StageStatus.Ok,

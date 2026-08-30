@@ -15,6 +15,23 @@ sealed class PipelineEvent(val severity: Severity, val streamId: Int?) {
     data class TcpConnectFailed(val host: String, val port: Int, val cause: Throwable)
         : PipelineEvent(Severity.ERROR, null)
 
+    /** A live control connection dropped; the viewer will reconnect rather than give up. */
+    data class ConnectionLost(val reason: String) : PipelineEvent(Severity.WARNING, null)
+
+    /** The next reconnect attempt is [attemptNumber] and fires in [delayMs]. */
+    data class ReconnectScheduled(val attemptNumber: Int, val delayMs: Long)
+        : PipelineEvent(Severity.INFO, null)
+
+    /** A reconnect completed against [hostname]. */
+    data class Reconnected(val hostname: String) : PipelineEvent(Severity.INFO, null)
+
+    /**
+     * Windows that were open before a drop were matched against the reconnected server's
+     * catalogue. [missingCount] windows no longer exist and were not reopened.
+     */
+    data class WindowsReopened(val reopenedCount: Int, val missingCount: Int)
+        : PipelineEvent(Severity.INFO, null)
+
     data class ServerHelloReceived(val windowCount: Int, val udpPort: Int)
         : PipelineEvent(Severity.INFO, null)
 

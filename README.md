@@ -51,8 +51,10 @@ path for a proof-of-concept.
 
 ## The obvious limitations
 
-- **Connection UX is thin.** Both viewer flavors auto-connect to the first mDNS-discovered server (30 s timeout) with no server list, no
-  manual IP entry, no retry, and no reconnect when the server restarts. Restarting the viewer app is the recovery path today.
+- **GXR connection UX is thin.** The portable flavor keeps discovering for the whole session, lists every server in its drawer with a
+  manual `host:port` entry and Retry, survives a server crash, and reconnects through mDNS (reopening the windows it had open) when the
+  server comes back. The GXR flavor still auto-connects to the first mDNS hit with a 30 s timeout and no retry or reconnect; restarting
+  the viewer app is its recovery path today.
 - **First-run setup requires admin.** Windows Firewall has to be on the `Private` profile (for mDNS) and firewall rules need to be added
   by hand (the server picks ephemeral ports and does not add rules itself). A binary-scoped rule on `windowstream.exe` covers every
   session; see `AGENTS.md`.

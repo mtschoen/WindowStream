@@ -23,7 +23,17 @@ class NetworkServiceDiscoveryClient(private val applicationContext: Context) {
         applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var activeListener: NsdManager.DiscoveryListener? = null
 
-    fun discover(scope: CoroutineScope): Flow<ServerInformation> {
+    /**
+     * Starts mDNS discovery and emits every resolved server. The flow never completes: a server
+     * that restarts is re-resolved and re-emitted with its new (ephemeral) control port.
+     *
+     * [reportServiceLost] fires when NsdManager stops seeing a service, keyed by mDNS instance name.
+     * NsdManager flaps this signal, so callers must debounce it rather than acting immediately.
+     */
+    fun discover(
+        scope: CoroutineScope,
+        reportServiceLost: (serviceName: String) -> Unit = {}
+    ): Flow<ServerInformation> {
         val emissionFlow = MutableSharedFlow<ServerInformation>(
             replay = 8,
             extraBufferCapacity = 32,
@@ -56,7 +66,8 @@ class NetworkServiceDiscoveryClient(private val applicationContext: Context) {
                         host = host,
                         controlPort = serviceInfo.port,
                         protocolMajorVersion = parsed.protocolMajorVersion,
-                        protocolMinorRevision = parsed.protocolMinorRevision
+                        protocolMinorRevision = parsed.protocolMinorRevision,
+                        serviceName = serviceInfo.serviceName
                     )
                     emissionFlow.emit(information)
                 }
@@ -82,6 +93,7 @@ class NetworkServiceDiscoveryClient(private val applicationContext: Context) {
             }
             override fun onServiceLost(service: NsdServiceInfo) {
                 Log.i(TAG, "service lost: ${service.serviceName}")
+                reportServiceLost(service.serviceName)
             }
         }
 

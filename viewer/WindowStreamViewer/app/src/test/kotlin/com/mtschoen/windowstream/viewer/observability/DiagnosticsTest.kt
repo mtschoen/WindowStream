@@ -68,5 +68,9 @@ class DiagnosticsTest {
         Diagnostics.report(PipelineEvent.FramesPresenting(sid = 8, fps = 60.0))
         Diagnostics.report(PipelineEvent.WifiLockAcquired)
         Diagnostics.report(PipelineEvent.WifiLockReleased)
+        Diagnostics.report(PipelineEvent.ConnectionLost(reason = "TRANSPORT_FAILURE"))
+        Diagnostics.report(PipelineEvent.ReconnectScheduled(attemptNumber = 2, delayMs = 2_000L))
+        Diagnostics.report(PipelineEvent.Reconnected(hostname = "chonkers"))
+        Diagnostics.report(PipelineEvent.WindowsReopened(reopenedCount = 2, missingCount = 1))
     }
 }

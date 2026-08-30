@@ -50,7 +50,7 @@ class ObservabilityOverlay(context: Context) {
     fun renderState(state: ViewerState) {
         statusLines.removeAllViews()
         addLine(state.discovery, "Discovery", state.discoveredServer ?: "")
-        addLine(state.tcpConnect, "TCP connect", state.tcpConnectError ?: "")
+        addLine(state.tcpConnect, "TCP connect", describeConnectDetail(state))
         addLine(state.serverHello, "ServerHello", "${state.windowCount} window(s)")
         state.streams.forEach { (streamId, row) ->
             addLine(StageStatus.Ok, "Stream #$streamId", "")
@@ -79,6 +79,14 @@ class ObservabilityOverlay(context: Context) {
         eventLogContainer.addView(line)
         while (eventLogContainer.childCount > 200) eventLogContainer.removeViewAt(0)
         eventLogScroll.post { eventLogScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun describeConnectDetail(state: ViewerState): String {
+        val error: String = state.tcpConnectError ?: ""
+        if (state.reconnectAttempt == 0) {
+            return error
+        }
+        return "reconnect attempt ${state.reconnectAttempt}  $error"
     }
 
     private fun addLine(status: StageStatus, label: String, detail: String) {
