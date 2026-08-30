@@ -222,6 +222,11 @@ kover {
                     "com.mtschoen.windowstream.viewer.demo.InputProxyView\$*",
                     "com.mtschoen.windowstream.viewer.demo.WindowDrawerOverlay",
                     "com.mtschoen.windowstream.viewer.demo.WindowDrawerOverlay\$*",
+                    // TwoDimensionalStreamingShell is pure Android view scaffolding
+                    // (FrameLayout / SurfaceView / LinearLayout / ValueAnimator). It requires
+                    // the Android view runtime and is exercised by manual / integration testing.
+                    "com.mtschoen.windowstream.viewer.demo.TwoDimensionalStreamingShell",
+                    "com.mtschoen.windowstream.viewer.demo.TwoDimensionalStreamingShell\$*",
                     // ObservabilityOverlay is pure Android view scaffolding (LinearLayout /
                     // TextView / FrameLayout / ScrollView). It requires the Android view
                     // runtime and is exercised by manual / integration testing.

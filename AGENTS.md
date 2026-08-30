@@ -334,9 +334,9 @@ thresholds. See `tools/frame-delivery-probe/README.md`.
 
 ## Viewer connection robustness
 
-The portable viewer's connection policy lives in `viewer/.../viewer/connection/`, is pure Kotlin (no Android, no sockets, no sleeping), and is
-unit-tested at 100%. `UnifiedStreamingActivity` is only the wiring: it runs the `ConnectionDirective`s the supervisor returns and feeds results back
-as `ConnectionEvent`s. The gxr flavor has not been converted yet; it still uses the older single-shot discovery in `MainActivity`.
+The viewer's connection policy lives in `viewer/.../viewer/connection/`, is pure Kotlin (no Android, no sockets, no sleeping), and is
+unit-tested at 100%. `MainActivity` (and its backward-compatible alias `UnifiedStreamingActivity`) runs the `ConnectionDirective`s the supervisor
+returns and feeds results back as `ConnectionEvent`s across both 2D Home Space and 3D spatial presentations.
 
 - **Discovery runs for the whole session, with no timeout.** A server that is not up yet simply turns up later. The drawer's manual `host:port` field
   is the escape hatch meanwhile; the last value entered is persisted in SharedPreferences.

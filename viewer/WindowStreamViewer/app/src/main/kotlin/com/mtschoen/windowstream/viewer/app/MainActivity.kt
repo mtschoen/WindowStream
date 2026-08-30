@@ -1,34 +1,36 @@
 package com.mtschoen.windowstream.viewer.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
+import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.xr.compose.platform.LocalSpatialCapabilities
+import androidx.xr.compose.platform.requestFullSpace
+import androidx.xr.compose.platform.requestHomeSpace
+import com.mtschoen.windowstream.viewer.BuildConfig
+import com.mtschoen.windowstream.viewer.connection.ConnectionDirective
+import com.mtschoen.windowstream.viewer.connection.ConnectionEndpoint
+import com.mtschoen.windowstream.viewer.connection.ConnectionEvent
+import com.mtschoen.windowstream.viewer.connection.ConnectionState
+import com.mtschoen.windowstream.viewer.connection.ConnectionSupervisor
+import com.mtschoen.windowstream.viewer.connection.DiscoveredServer
+import com.mtschoen.windowstream.viewer.connection.ManualEndpointParseResult
+import com.mtschoen.windowstream.viewer.connection.ManualEndpointParser
+import com.mtschoen.windowstream.viewer.connection.WindowReopenPlanner
 import com.mtschoen.windowstream.viewer.control.ControlMessage
 import com.mtschoen.windowstream.viewer.control.DisplayCapabilities
 import com.mtschoen.windowstream.viewer.control.MultiStreamControlClient
@@ -36,9 +38,11 @@ import com.mtschoen.windowstream.viewer.control.MultiStreamControlConnection
 import com.mtschoen.windowstream.viewer.control.StreamLifecycleEvent
 import com.mtschoen.windowstream.viewer.control.WindowDescriptor
 import com.mtschoen.windowstream.viewer.decoder.MediaCodecDecoder
+import com.mtschoen.windowstream.viewer.demo.KeyEventTranslator
 import com.mtschoen.windowstream.viewer.demo.ObservabilityOverlay
+import com.mtschoen.windowstream.viewer.demo.TwoDimensionalStreamingShell
+import com.mtschoen.windowstream.viewer.demo.WindowDrawerOverlay
 import com.mtschoen.windowstream.viewer.discovery.NetworkServiceDiscoveryClient
-import com.mtschoen.windowstream.viewer.discovery.ServerInformation
 import com.mtschoen.windowstream.viewer.observability.Diagnostics
 import com.mtschoen.windowstream.viewer.observability.PipelineEvent
 import com.mtschoen.windowstream.viewer.observability.ViewerStateReducer
@@ -52,300 +56,417 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Galaxy XR (gxr-flavor) launcher activity — a spatial window manager.
+ * Unified WindowStream Viewer Activity.
  *
- * Flow:
- * 1. Auto-discover an mDNS-advertised server (or use --es streamHost / --ei streamPort).
- * 2. Render [SpatialWindowManagerScene]: a persistent drawer listing the server's
- *    window catalogue plus one movable spatial panel per open window, each with a
- *    chrome bar (close / minimize / resize).
- * 3. Tapping "Open" in the drawer spawns a window as its own [SpatialExternalSurface]
- *    panel via [MultiStreamControlConnection.openStream]; multiple panels stream
- *    concurrently. Close tears the stream down; minimize pauses it (and shrinks the
- *    panel); resize scales the panel.
+ * Hosts both the 2D Home Space window presentation and the 3D Spatial Window Manager
+ * presentation inside a single Activity.
  *
- * The [SpatialWindowManager] holds the pure panel state; this Activity owns each
- * window's runtime resources ([WindowRuntime]). Resize is viewer-side panel
- * scaling, not source-window resizing (which would need new protocol messages).
+ * Mode transitions (entering / exiting immersive mode via requestFullSpace / requestHomeSpace)
+ * keep the same MultiStreamControlConnection, decoders, and UDP transport receiver alive,
+ * seamlessly swapping the decoder output surfaces without reconnecting or re-opening streams.
  */
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
 
-    private sealed class UiState {
-        data object Connecting : UiState()
-        data object Connected : UiState()
-        data class Failed(val message: String) : UiState()
-    }
-
-    private data class ResolvedServer(
-        val host: String,
-        val port: Int,
-        val label: String,
-        val source: ServerInformation?,
-    )
-
-    /** Per-window runtime resources, parallel to the manager's pure panel state. */
     private class WindowRuntime(
         val sink: XrPanelSink,
         val pipelineScope: CoroutineScope,
     ) {
         @Volatile var streamId: Int? = null
         @Volatile var decoder: MediaCodecDecoder? = null
+        @Volatile var latestWidth: Int = 1920
+        @Volatile var latestHeight: Int = 1080
     }
 
-    private var uiState by mutableStateOf<UiState>(UiState.Connecting)
-    private var statusBanner by mutableStateOf<String?>(null)
+    private val connectionSupervisor = ConnectionSupervisor(
+        currentTimeMilliseconds = { System.currentTimeMillis() }
+    )
+
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var sessionScope: CoroutineScope? = null
+    @Volatile
+    private var discoveryJob: Job? = null
+    @Volatile
+    private var retryJob: Job? = null
+    private val serverRemovalJobs = mutableMapOf<String, Job>()
+    @Volatile
+    private var latestConnectAttemptId: Long = 0L
+    @Volatile
+    private var hasCompletedInitialConnect: Boolean = false
+
+    @Volatile
     private var connection: MultiStreamControlConnection? = null
-    private var lowLatencyWifiLock: WifiManager.WifiLock? = null
-    private lateinit var observabilityOverlay: ObservabilityOverlay
+    @Volatile
+    private var activeSessionEndpoint: ConnectionEndpoint? = null
+    @Volatile
+    private var previousSessionWindowHandles: List<Long> = emptyList()
+    @Volatile
+    private var previousSessionEndpoint: ConnectionEndpoint? = null
+
+    private val multiplexer = StreamMultiplexer()
+    @Volatile
+    private var sharedUdpReceiver: UdpTransportReceiver? = null
 
     private val windowManager = SpatialWindowManager()
     private val windowCatalogue = MutableStateFlow<Map<ULong, WindowDescriptor>>(emptyMap())
     private val runtimes = ConcurrentHashMap<ULong, WindowRuntime>()
 
-    // The v2 protocol multiplexes EVERY stream onto the single viewer UDP endpoint
-    // announced once via VIEWER_READY (see ViewerReadyMessage on the server). So we
-    // bind ONE receiver for the whole connection and fan frames out to per-window
-    // decoders by streamId. Binding a socket per window instead made each new
-    // VIEWER_READY overwrite the server's single endpoint, starving every stream but
-    // the last one opened (black panels).
-    private val multiplexer = StreamMultiplexer()
-    private var sharedUdpReceiver: UdpTransportReceiver? = null
-
-    // Pipeline coroutines must NOT run on Main: the scene's onSurfaceCreated fires
-    // on Main and calls XrPanelSink.provideSurfaceFromXrSystem, while the decoder
-    // (on IO) blocks in acquireSurface until that provide happens. Running the
-    // openStream/decoder work on IO keeps Main free to recompose + provide.
-    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private lateinit var preferences: SharedPreferences
+    private lateinit var observabilityOverlay: ObservabilityOverlay
+    private lateinit var drawerOverlay: WindowDrawerOverlay
+    private lateinit var twoDimensionalShell: TwoDimensionalStreamingShell
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         acquireWifiLock()
+        preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
         observabilityOverlay = ObservabilityOverlay(this)
-        val app = applicationContext as WindowStreamViewerApplication
+        drawerOverlay = WindowDrawerOverlay(
+            context = this,
+            initialManualEndpointText = preferences.getString(KEY_LAST_MANUAL_ENDPOINT, "") ?: "",
+            onWindowToggled = { windowId, isCurrentlyOpen ->
+                if (isCurrentlyOpen) closeWindow(windowId) else openWindow(windowId)
+            },
+            onServerSelected = { serviceName ->
+                drawerOverlay.hide()
+                dispatch(ConnectionEvent.UserSelectedServer(serviceName))
+            },
+            onManualEndpointSubmitted = { rawText ->
+                if (ManualEndpointParser.parse(rawText) is ManualEndpointParseResult.Parsed) {
+                    preferences.edit().putString(KEY_LAST_MANUAL_ENDPOINT, rawText).apply()
+                }
+                drawerOverlay.hide()
+                dispatch(ConnectionEvent.UserEnteredManualEndpoint(rawText))
+            },
+            onRetryRequested = {
+                dispatch(ConnectionEvent.UserRetried)
+            }
+        )
+
+        twoDimensionalShell = TwoDimensionalStreamingShell(
+            context = this,
+            drawerOverlay = drawerOverlay,
+            observabilityOverlay = observabilityOverlay,
+            onWindowToggled = { windowId, isCurrentlyOpen ->
+                if (isCurrentlyOpen) closeWindow(windowId) else openWindow(windowId)
+            },
+            onWindowCloseRequested = { windowId -> closeWindow(windowId) },
+            onPanelSelected = { windowId, streamId -> handlePanelSelected(windowId, streamId) },
+            onToggleImmersiveRequested = { toggleImmersive() },
+            onSendKeyEvent = { keyEvent -> sendControlMessage(keyEvent) },
+            onSendMouseEvent = { mouseEvent -> sendControlMessage(mouseEvent) },
+            onSurfaceCreated = { windowId, surface -> handleSurfaceCreated(windowId, surface) },
+            onSurfaceDestroyed = { windowId -> handleSurfaceDestroyed(windowId) },
+            isXrAvailable = (BuildConfig.FLAVOR == "gxr"),
+        )
+
+        val app = applicationContext as? WindowStreamViewerApplication
         val reducer = ViewerStateReducer()
-        activityScope.launch {
-            app.inAppBufferTree.events.collect { event ->
-                event.pipelineEvent?.let { reducer.apply(it) }
-                runOnUiThread {
-                    observabilityOverlay.appendEvent(event)
-                    observabilityOverlay.renderState(reducer.state)
+        if (app != null) {
+            activityScope.launch {
+                app.inAppBufferTree.events.collect { event ->
+                    event.pipelineEvent?.let { reducer.apply(it) }
+                    val currentState = reducer.state
+                    runOnUiThread {
+                        observabilityOverlay.appendEvent(event)
+                        observabilityOverlay.renderState(currentState)
+                        val activeStreamId = twoDimensionalShell.getActiveStreamId()
+                        val activeStreamRow = activeStreamId?.let { currentState.streams[it] }
+                        twoDimensionalShell.updateStallBanner(activeStreamRow)
+                    }
                 }
             }
         }
 
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    when (val state = uiState) {
-                        UiState.Connecting -> ConnectingScreen()
-                        UiState.Connected -> WindowManagerScene()
-                        is UiState.Failed -> FailedScreen(state.message)
-                    }
-                    // GONE by default, so it does not occlude the spatial panels;
-                    // the ℹ button toggles it for diagnostics.
-                    AndroidView(
-                        factory = { observabilityOverlay.rootView },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    TextButton(
-                        onClick = { observabilityOverlay.toggle() },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                    ) {
-                        Text("ℹ", fontSize = 18.sp)
-                    }
-                    statusBanner?.let { banner ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
-                        ) {
-                            Text(
-                                text = banner,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
+        activityScope.launch {
+            connectionSupervisor.state.collect { state ->
+                runOnUiThread {
+                    twoDimensionalShell.updateConnectionState(state)
+                    when (state) {
+                        is ConnectionState.Connected -> {
+                            twoDimensionalShell.setStatusText("", false)
+                        }
+                        is ConnectionState.Connecting -> {
+                            twoDimensionalShell.setStatusText("Connecting to ${state.endpoint.displayName}…", true)
+                        }
+                        is ConnectionState.Reconnecting -> {
+                            twoDimensionalShell.setStatusText("Reconnecting… (attempt ${state.attemptNumber})", true)
+                        }
+                        is ConnectionState.Discovering -> {
+                            twoDimensionalShell.setStatusText("Searching for WindowStream server…", true)
+                        }
+                        is ConnectionState.Failed -> {
+                            twoDimensionalShell.setStatusText("Connection failed: ${state.reason}", true)
                         }
                     }
                 }
             }
         }
 
-        activityScope.launch { startupConnect() }
-    }
-
-    // ─── Compose screens ─────────────────────────────────────────────────────
-
-    @Composable
-    private fun ConnectingScreen() {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator()
-                Spacer16()
-                Text(
-                    text = "Searching for WindowStream server…",
-                    fontSize = 18.sp,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+        activityScope.launch {
+            connectionSupervisor.servers.collect { servers ->
+                runOnUiThread {
+                    twoDimensionalShell.updateServers(servers)
+                }
             }
         }
-    }
 
-    @Composable
-    private fun FailedScreen(message: String) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "Connection failed",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Spacer16()
-                Text(
-                    text = message,
-                    fontSize = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                val spatialCapabilities = LocalSpatialCapabilities.current
+                val isSpatialUiEnabled = spatialCapabilities.isSpatialUiEnabled
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isSpatialUiEnabled) {
+                        WindowManagerSpatialScene()
+                    } else {
+                        AndroidView(
+                            factory = { twoDimensionalShell.rootView },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
             }
         }
+
+        handleIntentOrStartDiscovery()
     }
 
     @Composable
-    private fun Spacer16() {
-        Column(modifier = Modifier.height(16.dp)) {}
-    }
-
-    @Composable
-    private fun WindowManagerScene() {
+    private fun WindowManagerSpatialScene() {
         val catalogue by windowCatalogue.collectAsState()
         val panels by windowManager.panels.collectAsState()
         SpatialWindowManagerScene(
             windowCatalogue = catalogue,
             panels = panels,
-            onSpawn = { windowId -> spawnWindow(windowId) },
+            onSpawn = { windowId -> openWindow(windowId) },
             onClose = { windowId -> closeWindow(windowId) },
             onToggleMinimize = { windowId -> toggleMinimize(windowId) },
             onAdjustScale = { windowId, delta -> windowManager.adjustScale(windowId, delta) },
-            onSurfaceProvided = { windowId, surface ->
-                runtimes[windowId]?.sink?.provideSurfaceFromXrSystem(surface)
-            },
-            onSurfaceDestroyed = { windowId ->
-                runtimes[windowId]?.sink?.releaseSurface()
-            },
+            onSurfaceProvided = { windowId, surface -> handleSurfaceCreated(windowId, surface) },
+            onSurfaceDestroyed = { windowId -> handleSurfaceDestroyed(windowId) },
+            onRequestHomeSpace = { exitImmersive() },
         )
     }
 
-    // ─── Connection ──────────────────────────────────────────────────────────
-
-    private suspend fun startupConnect() {
-        try {
-            val resolved: ResolvedServer = resolveServer()
-            Log.i(TAG, "connecting to ${resolved.label} at ${resolved.host}:${resolved.port}")
-
-            val client = MultiStreamControlClient(
-                host = resolved.host,
-                port = resolved.port,
-                displayCapabilities = DisplayCapabilities(
-                    maximumWidth = 3840,
-                    maximumHeight = 2160,
-                    supportedCodecs = listOf("h264"),
-                ),
-            )
-            val connectStartNanos: Long = System.nanoTime()
-            val liveConnection: MultiStreamControlConnection = client.connect(activityScope)
-            val connectDurationMs: Long = (System.nanoTime() - connectStartNanos) / 1_000_000L
-            connection = liveConnection
-            Diagnostics.report(PipelineEvent.TcpConnected(durationMs = connectDurationMs))
-
-            windowCatalogue.value = liveConnection.serverHello.windows.associateBy { it.windowId }
-            Diagnostics.report(
-                PipelineEvent.ServerHelloReceived(
-                    liveConnection.serverHello.windows.size,
-                    liveConnection.serverHello.udpPort,
-                ),
-            )
-            startSharedTransport(liveConnection)
-            activityScope.launch { collectWindowEvents(liveConnection) }
-
-            uiState = UiState.Connected
-
-            // Optional adb auto-spawn: --ela selectedWindowHwnds <hwnd,…>.
-            val targetHwnds: LongArray = intent.getLongArrayExtra("selectedWindowHwnds") ?: LongArray(0)
-            for (hwnd in targetHwnds) {
-                liveConnection.serverHello.windows.firstOrNull { it.hwnd == hwnd }?.let { window ->
-                    spawnWindow(window.windowId)
-                }
-            }
-        } catch (throwable: Throwable) {
-            Log.e(TAG, "startup connect failed", throwable)
-            uiState = UiState.Failed(throwable.message ?: throwable.javaClass.simpleName)
-        }
-    }
-
-    private suspend fun resolveServer(): ResolvedServer {
+    private fun handleIntentOrStartDiscovery() {
         val intentHost: String? = intent.getStringExtra("streamHost")
         val intentPort: Int = intent.getIntExtra("streamPort", -1)
         if (intentHost != null && intentPort > 0) {
-            return ResolvedServer(host = intentHost, port = intentPort, label = intentHost, source = null)
+            dispatch(ConnectionEvent.UserEnteredManualEndpoint("$intentHost:$intentPort"))
+            return
         }
-        val discoveryClient = NetworkServiceDiscoveryClient(applicationContext)
-        Diagnostics.report(PipelineEvent.DiscoveryStarted)
-        val discovered: ServerInformation = try {
-            withTimeout(30_000) { discoveryClient.discover(activityScope).first() }
-        } catch (timeout: TimeoutCancellationException) {
-            Diagnostics.report(PipelineEvent.DiscoveryTimedOut)
-            throw timeout
-        }
-        Diagnostics.report(
-            PipelineEvent.DiscoveryResultReceived(
-                hostname = discovered.hostname,
-                address = discovered.host.hostAddress ?: discovered.hostname,
-                port = discovered.controlPort,
-            ),
-        )
-        return ResolvedServer(
-            host = discovered.host.hostAddress ?: discovered.hostname,
-            port = discovered.controlPort,
-            label = discovered.hostname,
-            source = discovered,
-        )
+        startDiscovery()
     }
 
-    private suspend fun collectWindowEvents(liveConnection: MultiStreamControlConnection) {
+    // ─── Connection Supervision & Directives ─────────────────────────────────
+
+    private fun dispatch(event: ConnectionEvent) {
+        val directives: List<ConnectionDirective> = connectionSupervisor.handle(event)
+        for (directive in directives) {
+            execute(directive)
+        }
+    }
+
+    private fun execute(directive: ConnectionDirective) {
+        when (directive) {
+            is ConnectionDirective.Connect -> beginConnectAttempt(directive.endpoint, directive.attemptId)
+            is ConnectionDirective.ScheduleRetry -> scheduleRetry(directive)
+            is ConnectionDirective.ScheduleServerRemoval -> scheduleServerRemoval(directive)
+            is ConnectionDirective.TearDownConnection -> tearDownSession(directive.reason)
+            ConnectionDirective.RestartDiscovery -> restartDiscovery()
+        }
+    }
+
+    private fun startDiscovery() {
+        if (discoveryJob?.isActive == true) return
+        val discoveryClient = NetworkServiceDiscoveryClient(applicationContext)
+        Diagnostics.report(PipelineEvent.DiscoveryStarted)
+        discoveryJob = activityScope.launch {
+            discoveryClient.discover(activityScope).collect { server ->
+                Diagnostics.report(
+                    PipelineEvent.DiscoveryResultReceived(
+                        hostname = server.hostname,
+                        address = server.host.hostAddress ?: server.hostname,
+                        port = server.controlPort,
+                    )
+                )
+                val discovered = DiscoveredServer(
+                    serviceName = server.hostname,
+                    hostname = server.hostname,
+                    address = server.host.hostAddress ?: server.hostname,
+                    controlPort = server.controlPort,
+                )
+                dispatch(ConnectionEvent.ServerDiscovered(discovered))
+            }
+        }
+    }
+
+    private fun restartDiscovery() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        startDiscovery()
+    }
+
+    private fun scheduleRetry(directive: ConnectionDirective.ScheduleRetry) {
+        Diagnostics.report(
+            PipelineEvent.ReconnectScheduled(
+                attemptNumber = directive.attemptNumber,
+                delayMs = directive.delayMilliseconds,
+            )
+        )
+        retryJob?.cancel()
+        retryJob = activityScope.launch {
+            delay(directive.delayMilliseconds)
+            dispatch(ConnectionEvent.RetryTimerElapsed)
+        }
+    }
+
+    private fun scheduleServerRemoval(directive: ConnectionDirective.ScheduleServerRemoval) {
+        serverRemovalJobs[directive.serviceName]?.cancel()
+        serverRemovalJobs[directive.serviceName] = activityScope.launch {
+            delay(directive.delayMilliseconds)
+            dispatch(ConnectionEvent.ServerRemovalConfirmed(directive.serviceName))
+        }
+    }
+
+    private fun beginConnectAttempt(endpoint: ConnectionEndpoint, attemptId: Long) {
+        retryJob?.cancel()
+        latestConnectAttemptId = attemptId
         activityScope.launch {
+            connectToServer(endpoint, attemptId)
+        }
+    }
+
+    private suspend fun connectToServer(endpoint: ConnectionEndpoint, attemptId: Long) {
+        val client = MultiStreamControlClient(
+            host = endpoint.host,
+            port = endpoint.port,
+            displayCapabilities = DisplayCapabilities(
+                maximumWidth = 3840,
+                maximumHeight = 2160,
+                supportedCodecs = listOf("h264"),
+            ),
+        )
+        Diagnostics.report(PipelineEvent.TcpConnecting(host = endpoint.host, port = endpoint.port))
+        val connectStartNanos: Long = System.nanoTime()
+        val liveConnection: MultiStreamControlConnection = try {
+            client.connect(activityScope)
+        } catch (throwable: Throwable) {
+            Log.e(TAG, "connect failed to ${endpoint.displayName}", throwable)
+            Diagnostics.report(
+                PipelineEvent.TcpConnectFailed(
+                    host = endpoint.host,
+                    port = endpoint.port,
+                    cause = throwable,
+                )
+            )
+            dispatch(ConnectionEvent.ConnectFailed(endpoint, attemptId, throwable.message ?: "Connection error"))
+            return
+        }
+
+        val connectDurationMs: Long = (System.nanoTime() - connectStartNanos) / 1_000_000L
+        Diagnostics.report(PipelineEvent.TcpConnected(durationMs = connectDurationMs))
+
+        val scope: CoroutineScope? = synchronized(this) {
+            val currentState: ConnectionState = connectionSupervisor.state.value
+            if (currentState !is ConnectionState.Connecting ||
+                currentState.endpoint != endpoint ||
+                attemptId != latestConnectAttemptId
+            ) {
+                null
+            } else {
+                CoroutineScope(SupervisorJob(activityScope.coroutineContext.job) + Dispatchers.IO).also { created ->
+                    sessionScope = created
+                    connection = liveConnection
+                    activeSessionEndpoint = endpoint
+                    dispatch(ConnectionEvent.ConnectSucceeded(endpoint, attemptId))
+                }
+            }
+        }
+
+        if (scope == null) {
+            Log.i(TAG, "discarding superseded connection to ${endpoint.displayName}")
+            runCatching { liveConnection.close() }
+            return
+        }
+
+        val catalogue = liveConnection.serverHello.windows.associateBy { it.windowId }
+        windowCatalogue.value = catalogue
+        Diagnostics.report(
+            PipelineEvent.ServerHelloReceived(
+                liveConnection.serverHello.windows.size,
+                liveConnection.serverHello.udpPort,
+            )
+        )
+
+        runOnUiThread {
+            twoDimensionalShell.updateCatalogue(catalogue, windowManager.openWindowIds.value)
+        }
+
+        startSharedTransport(liveConnection, scope)
+        collectWindowEvents(liveConnection, scope)
+        scope.launch { watchForConnectionLoss(liveConnection) }
+
+        if (hasCompletedInitialConnect) {
+            Diagnostics.report(PipelineEvent.Reconnected(hostname = endpoint.displayName))
+            reopenPreviousWindows(endpoint, catalogue, scope)
+        } else {
+            hasCompletedInitialConnect = true
+            openIntentSelectedWindows(catalogue)
+        }
+    }
+
+    private suspend fun startSharedTransport(liveConnection: MultiStreamControlConnection, scope: CoroutineScope) {
+        val receiver = UdpTransportReceiver(
+            bindAddress = InetAddress.getByName("0.0.0.0"),
+            requestedPort = 0,
+            emissionCapacity = MULTIPLEX_EMISSION_CAPACITY,
+        )
+        sharedUdpReceiver = receiver
+        val frames: Flow<EncodedFrame> = receiver.start(scope)
+        Diagnostics.report(PipelineEvent.UdpBound(receiver.boundPort))
+        liveConnection.send(ControlMessage.ViewerReady(viewerUdpPort = receiver.boundPort))
+        scope.launch {
+            frames.collect { frame -> multiplexer.route(frame) }
+        }
+    }
+
+    private fun collectWindowEvents(liveConnection: MultiStreamControlConnection, scope: CoroutineScope) {
+        scope.launch {
             liveConnection.incoming.filterIsInstance<ControlMessage.WindowAdded>().collect { event ->
                 windowCatalogue.value = windowCatalogue.value + (event.window.windowId to event.window)
+                runOnUiThread {
+                    twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+                }
             }
         }
-        activityScope.launch {
+        scope.launch {
             liveConnection.incoming.filterIsInstance<ControlMessage.WindowRemoved>().collect { event ->
                 windowCatalogue.value = windowCatalogue.value - event.windowId
+                runOnUiThread {
+                    twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+                }
+                closeWindow(event.windowId)
             }
         }
-        activityScope.launch {
+        scope.launch {
             liveConnection.incoming.filterIsInstance<ControlMessage.WindowUpdated>().collect { event ->
                 val existing: WindowDescriptor = windowCatalogue.value[event.windowId] ?: return@collect
                 val updated: WindowDescriptor = existing.copy(
@@ -357,34 +478,152 @@ class MainActivity : ComponentActivity() {
                 if (event.physicalWidth != null && event.physicalHeight != null) {
                     windowManager.updateDimensions(event.windowId, event.physicalWidth!!, event.physicalHeight!!)
                 }
+                runOnUiThread {
+                    twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+                }
             }
         }
     }
 
-    // ─── Spawn / close / minimize ──────────────────────────────────────────────
-
-    private fun spawnWindow(windowId: ULong) {
-        if (runtimes.containsKey(windowId)) return
-        val sink = XrPanelSink()
-        val pipelineScope = CoroutineScope(SupervisorJob(activityScope.coroutineContext.job) + Dispatchers.IO)
-        runtimes[windowId] = WindowRuntime(sink = sink, pipelineScope = pipelineScope)
-        statusBanner = null
-        activityScope.launch { runStreamPipeline(windowId) }
+    private suspend fun watchForConnectionLoss(liveConnection: MultiStreamControlConnection) {
+        val error: ControlMessage.ErrorMessage = liveConnection.failure.filterNotNull().first()
+        Log.w(TAG, "connection lost: ${error.code} - ${error.message}")
+        Diagnostics.report(PipelineEvent.ConnectionLost(reason = error.code))
+        dispatch(ConnectionEvent.ConnectionLost(error.code))
     }
 
-    private suspend fun runStreamPipeline(windowId: ULong) {
+    private fun openIntentSelectedWindows(catalogue: Map<ULong, WindowDescriptor>) {
+        val targetHwnds: LongArray? = intent.getLongArrayExtra("selectedWindowHwnds")
+        if (targetHwnds != null && targetHwnds.isNotEmpty()) {
+            for (hwnd in targetHwnds) {
+                catalogue.values.firstOrNull { it.hwnd == hwnd }?.let { window ->
+                    openWindow(window.windowId)
+                }
+            }
+            return
+        }
+
+        val selectedWindowIds: LongArray? = intent.getLongArrayExtra("selectedWindowIds")
+        if (selectedWindowIds != null && selectedWindowIds.isNotEmpty()) {
+            for (rawId in selectedWindowIds) {
+                val windowId = rawId.toULong()
+                if (catalogue.containsKey(windowId)) {
+                    openWindow(windowId)
+                }
+            }
+        }
+    }
+
+    private fun reopenPreviousWindows(
+        endpoint: ConnectionEndpoint,
+        catalogue: Map<ULong, WindowDescriptor>,
+        scope: CoroutineScope,
+    ) {
+        val handles: List<Long> = previousSessionWindowHandles
+        val reconnectedToSameServer: Boolean = previousSessionEndpoint?.let {
+            ConnectionEndpoint.representSameServer(it, endpoint)
+        } ?: false
+        previousSessionWindowHandles = emptyList()
+        previousSessionEndpoint = null
+
+        if (handles.isEmpty()) {
+            return
+        }
+        if (!reconnectedToSameServer) {
+            Log.i(TAG, "reconnected to a different server; discarding the stale window-reopen plan")
+            return
+        }
+
+        val reopenPlan = WindowReopenPlanner.plan(
+            previousWindowHandles = handles,
+            catalogue = catalogue.values,
+            reconnectedToSameServer = reconnectedToSameServer,
+        )
+
+        Diagnostics.report(
+            PipelineEvent.WindowsReopened(
+                reopenedCount = reopenPlan.windowIdsToReopen.size,
+                missingCount = reopenPlan.missingWindowHandles.size,
+            )
+        )
+
+        for (windowId in reopenPlan.windowIdsToReopen) {
+            openWindow(windowId)
+        }
+    }
+
+    private fun tearDownSession(reason: String) {
+        Log.i(TAG, "tearing down session: $reason")
+        previousSessionWindowHandles = if (reason == ConnectionSupervisor.SWITCHING_SERVERS_REASON) {
+            emptyList()
+        } else {
+            runtimes.keys.mapNotNull { windowCatalogue.value[it]?.hwnd }
+        }
+        previousSessionEndpoint = activeSessionEndpoint
+
+        val liveConnection = connection
+        connection = null
+        activeSessionEndpoint = null
+        val closingScope = sessionScope
+        sessionScope = null
+
+        val runtimesToTeardown = runtimes.toMap()
+        runtimes.clear()
+        runtimesToTeardown.forEach { (_, runtime) ->
+            runtime.decoder?.runCatching { stop() }
+            runCatching { runtime.pipelineScope.coroutineContext.job.cancel() }
+        }
+
+        sharedUdpReceiver?.runCatching { close() }
+        sharedUdpReceiver = null
+
+        runOnUiThread {
+            twoDimensionalShell.removeAllPanels()
+            windowManager.removeAllPanels()
+            twoDimensionalShell.setStatusText("Disconnected ($reason). Reconnecting…", true)
+        }
+
+        activityScope.launch {
+            runtimesToTeardown.forEach { (_, runtime) ->
+                runtime.streamId?.let { runCatching { multiplexer.closeStream(it) } }
+            }
+            closingScope?.cancel()
+            runCatching { liveConnection?.close() }
+        }
+    }
+
+    // ─── Window & Stream Lifecycle ───────────────────────────────────────────
+
+    private fun openWindow(windowId: ULong) {
         val liveConnection = connection ?: return
+        val currentSessionScope = sessionScope ?: return
+        if (runtimes.containsKey(windowId)) return
+        val sink = XrPanelSink()
+        val pipelineScope = CoroutineScope(SupervisorJob(currentSessionScope.coroutineContext.job) + Dispatchers.IO)
+        runtimes[windowId] = WindowRuntime(sink = sink, pipelineScope = pipelineScope)
+        currentSessionScope.launch { runStreamPipeline(windowId, liveConnection, pipelineScope) }
+    }
+
+    private suspend fun runStreamPipeline(
+        windowId: ULong,
+        liveConnection: MultiStreamControlConnection,
+        pipelineScope: CoroutineScope,
+    ) {
         val runtime = runtimes[windowId] ?: return
         Diagnostics.report(PipelineEvent.OpenStreamSent(windowId))
-        liveConnection.openStream(windowId, activityScope).collect { event ->
+        liveConnection.openStream(windowId, pipelineScope).collect { event ->
             when (event) {
                 is StreamLifecycleEvent.Opened -> {
                     Log.i(TAG, "stream opened: streamId=${event.streamId} ${event.width}x${event.height}")
                     Diagnostics.report(PipelineEvent.StreamOpened(event.streamId, event.width, event.height))
                     runtime.streamId = event.streamId
+                    runtime.latestWidth = event.width
+                    runtime.latestHeight = event.height
                     val title: String = windowCatalogue.value[windowId]?.let { it.title.ifBlank { it.processName } }
                         ?: "Window $windowId"
+
                     runOnUiThread {
+                        twoDimensionalShell.addPanel(windowId, event.streamId, title)
                         windowManager.addPanel(
                             windowId = windowId,
                             streamId = event.streamId,
@@ -392,63 +631,51 @@ class MainActivity : ComponentActivity() {
                             contentWidthPixels = event.width,
                             contentHeightPixels = event.height,
                         )
+                        twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
                     }
-                    startDecoder(windowId, event)
+                    startDecoder(windowId, event, liveConnection, pipelineScope)
                 }
                 is StreamLifecycleEvent.Refused -> {
-                    Log.e(TAG, "stream refused: ${event.errorCode} — ${event.message}")
+                    Log.e(TAG, "stream refused: ${event.errorCode} - ${event.message}")
                     Diagnostics.report(PipelineEvent.StreamRefused(0, event.errorCode, event.message))
-                    statusBanner = "Couldn't open that window: ${event.message}"
                     teardownRuntime(windowId)
                 }
                 is StreamLifecycleEvent.Stopped -> {
                     Log.i(TAG, "stream stopped: ${event.reason.reason}")
                     Diagnostics.report(PipelineEvent.StreamStopped(runtime.streamId ?: 0, event.reason.reason.name))
-                    runOnUiThread { windowManager.removePanel(windowId) }
+                    runOnUiThread {
+                        twoDimensionalShell.removePanelByWindowId(windowId)
+                        windowManager.removePanel(windowId)
+                        twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+                    }
                     teardownRuntime(windowId)
                 }
                 is StreamLifecycleEvent.Stalled -> {
-                    // A stall is not a stop: keep the panel and decoder mounted; surface the
-                    // stall state so the per-panel overlay can show "Source not rendering".
                     Log.i(TAG, "source stalled: streamId=${event.streamId} cause=${event.cause}")
                     Diagnostics.report(PipelineEvent.SourceStalled(event.streamId, event.cause))
-                    runOnUiThread { windowManager.setStalled(event.streamId, true, event.cause) }
+                    runOnUiThread {
+                        windowManager.setStalled(event.streamId, true, event.cause)
+                    }
                 }
                 is StreamLifecycleEvent.Resumed -> {
                     Log.i(TAG, "source resumed: streamId=${event.streamId}")
                     Diagnostics.report(PipelineEvent.SourceResumed(event.streamId))
-                    runOnUiThread { windowManager.setStalled(event.streamId, false, null) }
+                    runOnUiThread {
+                        windowManager.setStalled(event.streamId, false, null)
+                    }
                 }
             }
         }
     }
 
-    /**
-     * Binds the single UDP receiver for this connection and announces its port via
-     * VIEWER_READY exactly once, then pumps every reassembled frame into the
-     * [StreamMultiplexer] which fans them out to per-window decoders by streamId.
-     */
-    private suspend fun startSharedTransport(liveConnection: MultiStreamControlConnection) {
-        val receiver = UdpTransportReceiver(
-            bindAddress = InetAddress.getByName("0.0.0.0"),
-            requestedPort = 0,
-            emissionCapacity = MULTIPLEX_EMISSION_CAPACITY,
-        )
-        sharedUdpReceiver = receiver
-        val frames: Flow<EncodedFrame> = receiver.start(activityScope)
-        Diagnostics.report(PipelineEvent.UdpBound(receiver.boundPort))
-        liveConnection.send(ControlMessage.ViewerReady(viewerUdpPort = receiver.boundPort))
-        activityScope.launch {
-            frames.collect { frame -> multiplexer.route(frame) }
-        }
-    }
-
-    private suspend fun startDecoder(windowId: ULong, opened: StreamLifecycleEvent.Opened) {
-        val liveConnection = connection ?: return
+    private suspend fun startDecoder(
+        windowId: ULong,
+        opened: StreamLifecycleEvent.Opened,
+        liveConnection: MultiStreamControlConnection,
+        pipelineScope: CoroutineScope,
+    ) {
         val runtime = runtimes[windowId] ?: return
 
-        // The shared receiver is already bound and VIEWER_READY already sent; this
-        // stream's frames arrive multiplexed and are demultiplexed here by streamId.
         val frames: Flow<EncodedFrame> = multiplexer.flowFor(opened.streamId)
         liveConnection.requestKeyframe(opened.streamId)
 
@@ -459,14 +686,18 @@ class MainActivity : ComponentActivity() {
         )
         runtime.decoder = decoder
         Diagnostics.report(PipelineEvent.DecoderStarting(opened.streamId, opened.width, opened.height))
-        decoder.start(runtime.pipelineScope, frames, opened.width, opened.height)
+        decoder.start(pipelineScope, frames, opened.width, opened.height)
         Diagnostics.report(PipelineEvent.DecoderStarted(opened.streamId))
     }
 
     private fun closeWindow(windowId: ULong) {
         val runtime = runtimes[windowId] ?: return
         val streamId: Int? = runtime.streamId
-        runOnUiThread { windowManager.removePanel(windowId) }
+        runOnUiThread {
+            twoDimensionalShell.removePanelByWindowId(windowId)
+            windowManager.removePanel(windowId)
+            twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+        }
         activityScope.launch {
             if (streamId != null) {
                 runCatching { connection?.closeStream(streamId) }
@@ -487,6 +718,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handlePanelSelected(windowId: ULong, streamId: Int) {
+        runtimes.forEach { (otherWindowId, otherRuntime) ->
+            val otherStreamId = otherRuntime.streamId ?: return@forEach
+            if (otherWindowId != windowId) {
+                activityScope.launch { runCatching { connection?.pauseStream(otherStreamId) } }
+            }
+        }
+        activityScope.launch {
+            runCatching {
+                connection?.resumeStream(streamId)
+                connection?.focusWindow(streamId)
+            }
+        }
+    }
+
+    private fun handleSurfaceCreated(windowId: ULong, surface: Surface) {
+        val runtime = runtimes[windowId] ?: return
+        runtime.sink.provideSurfaceFromXrSystem(surface)
+        runtime.decoder?.setOutputSurface(surface)
+        runtime.streamId?.let { streamId ->
+            activityScope.launch {
+                runCatching { connection?.requestKeyframe(streamId) }
+            }
+        }
+    }
+
+    private fun handleSurfaceDestroyed(windowId: ULong) {
+        val runtime = runtimes[windowId] ?: return
+        runtime.sink.releaseSurface()
+    }
+
     private suspend fun teardownRuntime(windowId: ULong) {
         val runtime = runtimes.remove(windowId) ?: return
         runtime.streamId?.let { multiplexer.closeStream(it) }
@@ -494,11 +756,73 @@ class MainActivity : ComponentActivity() {
         runCatching { runtime.pipelineScope.coroutineContext.job.cancelAndJoin() }
     }
 
-    // ─── Wifi lock + lifecycle ─────────────────────────────────────────────────
+    // ─── Mode Switching ──────────────────────────────────────────────────────
+
+    private fun toggleImmersive() {
+        activityScope.launch {
+            try {
+                // Resume any streams that were paused in 2D mode so all spatial panels stream concurrently
+                runtimes.values.forEach { runtime ->
+                    runtime.streamId?.let { sid ->
+                        runCatching { connection?.resumeStream(sid) }
+                    }
+                }
+                requestFullSpace()
+            } catch (throwable: Throwable) {
+                Log.e(TAG, "requestFullSpace failed", throwable)
+            }
+        }
+    }
+
+    private fun exitImmersive() {
+        activityScope.launch {
+            try {
+                requestHomeSpace()
+            } catch (throwable: Throwable) {
+                Log.e(TAG, "requestHomeSpace failed", throwable)
+            }
+        }
+    }
+
+    // ─── Input Dispatching ───────────────────────────────────────────────────
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (twoDimensionalShell.dispatchKeyEvent(event)) {
+            return true
+        }
+        val isDown = when (event.action) {
+            KeyEvent.ACTION_DOWN -> true
+            KeyEvent.ACTION_UP -> false
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val targetStreamId = twoDimensionalShell.getActiveStreamId()
+            ?: runtimes.values.firstOrNull()?.streamId
+            ?: return super.dispatchKeyEvent(event)
+
+        val translator = KeyEventTranslator(targetStreamId)
+        val controlMessage = translator.translate(
+            androidKeyCode = event.keyCode,
+            unicodeChar = event.unicodeChar,
+            isDown = isDown,
+        )
+        if (controlMessage != null) {
+            sendControlMessage(controlMessage)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun sendControlMessage(message: ControlMessage) {
+        activityScope.launch {
+            runCatching { connection?.send(message) }
+        }
+    }
+
+    // ─── Wifi Lock & Lifecycle Cleanup ───────────────────────────────────────
 
     private fun acquireWifiLock() {
         val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val lock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "XrWindowManager")
+        val lock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "WindowStreamViewer")
         lock.acquire()
         lowLatencyWifiLock = lock
         Diagnostics.report(PipelineEvent.WifiLockAcquired)
@@ -512,29 +836,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         lowLatencyWifiLock = null
-        runtimes.values.forEach { it.decoder?.runCatching { stop() } }
-        runtimes.clear()
-        sharedUdpReceiver?.runCatching { close() }
-        sharedUdpReceiver = null
-        val liveConnection: MultiStreamControlConnection? = connection
-        connection = null
-        if (liveConnection != null) {
-            // Detached scope: activityScope is about to be cancelled but close()
-            // must finish flushing the socket teardown.
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                runCatching { liveConnection.close() }
-            }
-        }
+
+        discoveryJob?.cancel()
+        retryJob?.cancel()
+        serverRemovalJobs.values.forEach { it.cancel() }
+        serverRemovalJobs.clear()
+
+        tearDownSession("activity destroyed")
         activityScope.cancel()
         super.onDestroy()
     }
 
     private companion object {
-        const val TAG = "XrMain"
-
-        // The shared receiver feeds frames for all streams through one emission
-        // channel before demux; a generous buffer keeps one stream's frames from
-        // being dropped by another stream's arrival under concurrent load.
+        const val TAG = "WindowStreamMain"
+        const val PREFERENCES_NAME = "windowstream_viewer_preferences"
+        const val KEY_LAST_MANUAL_ENDPOINT = "last_manual_endpoint"
         const val MULTIPLEX_EMISSION_CAPACITY = 256
     }
 }

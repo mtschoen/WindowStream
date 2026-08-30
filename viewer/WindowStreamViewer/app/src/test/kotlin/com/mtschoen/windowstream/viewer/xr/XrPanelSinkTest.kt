@@ -106,4 +106,16 @@ class XrPanelSinkTest {
 
         assertNull(sink.dimensions.value)
     }
+
+    @Test
+    fun `provideSurfaceFromXrSystem provides surface synchronously prior to acquireSurface`() {
+        val sink = XrPanelSink()
+        val fakeSurface = mockk<Surface>()
+
+        sink.provideSurfaceFromXrSystem(fakeSurface)
+        val acquired = sink.acquireSurface(1920, 1080)
+
+        assertEquals(1920 to 1080, sink.dimensions.value)
+        assertSame(fakeSurface, acquired)
+    }
 }

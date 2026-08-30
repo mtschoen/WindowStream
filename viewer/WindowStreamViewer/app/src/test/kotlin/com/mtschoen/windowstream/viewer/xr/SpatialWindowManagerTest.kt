@@ -172,12 +172,16 @@ class SpatialWindowManagerTest {
     fun `setStalled marks the matching panel stalled and clears on resume`() {
         val manager = manager()
         manager.add(windowId = 5uL, streamId = 4)
+        manager.add(windowId = 6uL, streamId = 5)
 
         manager.setStalled(streamId = 4, stalled = true, cause = StallCause.SourceStalled)
 
         val stalledPanel = manager.panels.value.single { it.streamId == 4 }
+        val unstalledPanel = manager.panels.value.single { it.streamId == 5 }
         assertTrue(stalledPanel.isStalled)
         assertEquals(StallCause.SourceStalled, stalledPanel.stallCause)
+        assertFalse(unstalledPanel.isStalled)
+        assertNull(unstalledPanel.stallCause)
 
         manager.setStalled(streamId = 4, stalled = false, cause = null)
 
@@ -189,12 +193,35 @@ class SpatialWindowManagerTest {
     @Test
     fun `setStalled for an unknown streamId leaves panels unchanged`() {
         val manager = manager()
-        manager.add(windowId = 1uL, streamId = 10)
+        manager.add(windowId = 1uL, streamId = 1)
 
-        manager.setStalled(streamId = 99, stalled = true, cause = StallCause.NeverStarted)
+        manager.setStalled(streamId = 99, stalled = true, cause = StallCause.SourceStalled)
 
         val panel = manager.panels.value.single()
         assertFalse(panel.isStalled)
         assertNull(panel.stallCause)
+    }
+
+    @Test
+    fun `removeAllPanels clears all panels and open ids`() {
+        val manager = manager()
+        manager.add(1uL)
+        manager.add(2uL)
+
+        manager.removeAllPanels()
+
+        assertTrue(manager.panels.value.isEmpty())
+        assertTrue(manager.openWindowIds.value.isEmpty())
+        assertFalse(manager.isOpen(1uL))
+        assertFalse(manager.isOpen(2uL))
+    }
+
+    @Test
+    fun `removeAllPanels on empty manager is a no-op`() {
+        val manager = manager()
+        manager.removeAllPanels()
+
+        assertTrue(manager.panels.value.isEmpty())
+        assertTrue(manager.openWindowIds.value.isEmpty())
     }
 }

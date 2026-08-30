@@ -10,7 +10,7 @@ import kotlinx.coroutines.runBlocking
 
 class XrPanelSink : FrameSink {
     // CONFLATED (not RENDEZVOUS) so provideSurfaceFromXrSystem never blocks the
-    // caller — onSurfaceCreated runs on the main thread, and blocking it deadlocks
+    // caller - onSurfaceCreated runs on the main thread, and blocking it deadlocks
     // the activity if the decoder never reaches acquireSurface (e.g. stream
     // refused, decoder failed to start). The receiver side still suspends on
     // receive() until a surface arrives.

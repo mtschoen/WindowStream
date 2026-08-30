@@ -64,6 +64,14 @@ class SpatialWindowManager {
         }
     }
 
+    /** Removes all panels and clears open window IDs. */
+    fun removeAllPanels() {
+        if (panelsState.value.isNotEmpty()) {
+            panelsState.value = emptyList()
+            recomputeOpenIds()
+        }
+    }
+
     /**
      * Toggles the minimized flag for [windowId]. Returns the new minimized
      * value, or null if no panel matches.

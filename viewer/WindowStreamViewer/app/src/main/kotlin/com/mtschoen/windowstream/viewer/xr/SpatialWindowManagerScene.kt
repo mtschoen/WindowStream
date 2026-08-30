@@ -41,7 +41,7 @@ import com.mtschoen.windowstream.viewer.control.WindowDescriptor
  * Renders, inside a single [Subspace]:
  * - a persistent **drawer** panel listing the server's window catalogue; tapping
  *   a window spawns it (or is shown as already-open),
- * - one **window panel** per open stream — a movable [SpatialColumn] holding a
+ * - one **window panel** per open stream - a movable [SpatialColumn] holding a
  *   2D chrome bar ([SpatialPanel], which captures input) above the video
  *   ([SpatialExternalSurface], which does not).
  *
@@ -63,6 +63,7 @@ fun SpatialWindowManagerScene(
     onAdjustScale: (ULong, Float) -> Unit,
     onSurfaceProvided: (ULong, Surface) -> Unit,
     onSurfaceDestroyed: (ULong) -> Unit,
+    onRequestHomeSpace: () -> Unit = {},
 ) {
     val openWindowIds: Set<ULong> = panels.mapTo(mutableSetOf()) { it.windowId }
 
@@ -83,6 +84,7 @@ fun SpatialWindowManagerScene(
                 openWindowIds = openWindowIds,
                 onSpawn = onSpawn,
                 onClose = onClose,
+                onRequestHomeSpace = onRequestHomeSpace,
             )
         }
 
@@ -171,6 +173,7 @@ private fun WindowDrawerContent(
     openWindowIds: Set<ULong>,
     onSpawn: (ULong) -> Unit,
     onClose: (ULong) -> Unit,
+    onRequestHomeSpace: () -> Unit,
 ) {
     Material3Surface(color = MaterialTheme.colorScheme.surface) {
         Column(
@@ -180,12 +183,21 @@ private fun WindowDrawerContent(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Windows",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Windows",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                FilledTonalButton(onClick = onRequestHomeSpace) {
+                    Text("Exit Immersive")
+                }
+            }
             if (windowCatalogue.isEmpty()) {
                 Text(
                     text = "No windows available",
