@@ -31,10 +31,19 @@ class SpatialWindowManager {
     fun isOpen(windowId: ULong): Boolean =
         panelsState.value.any { it.windowId == windowId }
 
+    /** True if a panel for [windowId] is open and marked pending close. */
+    fun isPendingClose(windowId: ULong): Boolean =
+        panelsState.value.any { it.windowId == windowId && it.isPendingClose }
+
+    /** True if a panel for [windowId] is open and minimized. */
+    fun isMinimized(windowId: ULong): Boolean =
+        panelsState.value.any { it.windowId == windowId && it.minimized }
+
     /**
      * Adds a panel for a newly opened stream. No-op if [windowId] already has a
      * panel (the one-panel-per-window invariant; matches the server's
-     * one-stream-per-window behaviour).
+     * one-stream-per-window behaviour). If the existing panel was marked as
+     * pending close, cancels the pending close.
      */
     fun addPanel(
         windowId: ULong,
@@ -43,7 +52,10 @@ class SpatialWindowManager {
         contentWidthPixels: Int,
         contentHeightPixels: Int,
     ) {
-        if (isOpen(windowId)) return
+        if (isOpen(windowId)) {
+            cancelPendingClose(windowId)
+            return
+        }
         panelsState.value = panelsState.value + SpatialPanelState(
             windowId = windowId,
             streamId = streamId,
@@ -70,6 +82,40 @@ class SpatialWindowManager {
             panelsState.value = emptyList()
             recomputeOpenIds()
         }
+    }
+
+    /**
+     * Marks the panel for [windowId] as pending close. Returns true if the
+     * panel was found and updated, false otherwise.
+     */
+    fun markPendingClose(windowId: ULong): Boolean {
+        var found = false
+        panelsState.value = panelsState.value.map { panel ->
+            if (panel.windowId == windowId) {
+                found = true
+                panel.copy(isPendingClose = true)
+            } else {
+                panel
+            }
+        }
+        return found
+    }
+
+    /**
+     * Cancels the pending close state for [windowId], restoring active status.
+     * Returns true if the panel was found and updated, false otherwise.
+     */
+    fun cancelPendingClose(windowId: ULong): Boolean {
+        var found = false
+        panelsState.value = panelsState.value.map { panel ->
+            if (panel.windowId == windowId) {
+                found = true
+                panel.copy(isPendingClose = false)
+            } else {
+                panel
+            }
+        }
+        return found
     }
 
     /**

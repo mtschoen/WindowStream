@@ -13,6 +13,9 @@ import com.mtschoen.windowstream.viewer.control.StallCause
  * [isStalled] is set when the server reports frame starvation for this stream
  * (the source window has stopped rendering). [stallCause] carries the reason;
  * both are cleared when the server reports a resume.
+ *
+ * [isPendingClose] indicates that the user requested to close the panel, but
+ * the action is within an undo grace window before stream teardown is finalized.
  */
 data class SpatialPanelState(
     val windowId: ULong,
@@ -24,4 +27,5 @@ data class SpatialPanelState(
     val scale: Float = 1.0f,
     val isStalled: Boolean = false,
     val stallCause: StallCause? = null,
+    val isPendingClose: Boolean = false,
 )

@@ -4,11 +4,14 @@ import android.view.Surface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as Material3Surface
@@ -63,10 +66,10 @@ fun SpatialWindowManagerScene(
     onAdjustScale: (ULong, Float) -> Unit,
     onSurfaceProvided: (ULong, Surface) -> Unit,
     onSurfaceDestroyed: (ULong) -> Unit,
+    onUndoClose: (ULong) -> Unit = {},
+    onCommitClose: (ULong) -> Unit = {},
     onRequestHomeSpace: () -> Unit = {},
 ) {
-    val openWindowIds: Set<ULong> = panels.mapTo(mutableSetOf()) { it.windowId }
-
     Subspace {
         // Drawer: fixed to the left of the panel fan.
         SpatialPanel(
@@ -81,9 +84,11 @@ fun SpatialWindowManagerScene(
         ) {
             WindowDrawerContent(
                 windowCatalogue = windowCatalogue,
-                openWindowIds = openWindowIds,
+                panels = panels,
                 onSpawn = onSpawn,
                 onClose = onClose,
+                onUndoClose = onUndoClose,
+                onCommitClose = onCommitClose,
                 onRequestHomeSpace = onRequestHomeSpace,
             )
         }
@@ -94,6 +99,8 @@ fun SpatialWindowManagerScene(
                 panel = panel,
                 slotXMeters = slotXMeters,
                 onClose = onClose,
+                onUndoClose = onUndoClose,
+                onCommitClose = onCommitClose,
                 onToggleMinimize = onToggleMinimize,
                 onAdjustScale = onAdjustScale,
                 onSurfaceProvided = onSurfaceProvided,
@@ -108,6 +115,8 @@ private fun WindowPanelColumn(
     panel: SpatialPanelState,
     slotXMeters: Float,
     onClose: (ULong) -> Unit,
+    onUndoClose: (ULong) -> Unit,
+    onCommitClose: (ULong) -> Unit,
     onToggleMinimize: (ULong) -> Unit,
     onAdjustScale: (ULong, Float) -> Unit,
     onSurfaceProvided: (ULong, Surface) -> Unit,
@@ -141,25 +150,35 @@ private fun WindowPanelColumn(
                 .width(surfaceWidthDp.dp.coerceAtLeast(CHROME_MIN_WIDTH_DP.dp))
                 .height(CHROME_HEIGHT_DP.dp)
         ) {
-            WindowChromeBar(
-                panel = panel,
-                onClose = onClose,
-                onToggleMinimize = onToggleMinimize,
-                onAdjustScale = onAdjustScale,
-            )
+            if (panel.isPendingClose) {
+                WindowPendingCloseBar(
+                    panel = panel,
+                    onUndoClose = onUndoClose,
+                    onCommitClose = onCommitClose,
+                )
+            } else {
+                WindowChromeBar(
+                    panel = panel,
+                    onClose = onClose,
+                    onToggleMinimize = onToggleMinimize,
+                    onAdjustScale = onAdjustScale,
+                )
+            }
         }
 
-        SpatialExternalSurface(
-            stereoMode = StereoMode.Mono,
-            modifier = SubspaceModifier
-                .width(surfaceWidthDp.dp)
-                .height(surfaceHeightDp.dp)
-        ) {
-            onSurfaceCreated { providedSurface ->
-                onSurfaceProvided(panel.windowId, providedSurface)
-            }
-            onSurfaceDestroyed {
-                onSurfaceDestroyed(panel.windowId)
+        if (!panel.isPendingClose) {
+            SpatialExternalSurface(
+                stereoMode = StereoMode.Mono,
+                modifier = SubspaceModifier
+                    .width(surfaceWidthDp.dp)
+                    .height(surfaceHeightDp.dp)
+            ) {
+                onSurfaceCreated { providedSurface ->
+                    onSurfaceProvided(panel.windowId, providedSurface)
+                }
+                onSurfaceDestroyed {
+                    onSurfaceDestroyed(panel.windowId)
+                }
             }
         }
     }
@@ -170,18 +189,23 @@ private fun WindowPanelColumn(
 @Composable
 private fun WindowDrawerContent(
     windowCatalogue: Map<ULong, WindowDescriptor>,
-    openWindowIds: Set<ULong>,
+    panels: List<SpatialPanelState>,
     onSpawn: (ULong) -> Unit,
     onClose: (ULong) -> Unit,
+    onUndoClose: (ULong) -> Unit,
+    onCommitClose: (ULong) -> Unit,
     onRequestHomeSpace: () -> Unit,
 ) {
+    val panelsByWindowId: Map<ULong, SpatialPanelState> = panels.associateBy { it.windowId }
+    val pendingClosePanels: List<SpatialPanelState> = panels.filter { it.isPendingClose }
+
     Material3Surface(color = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -194,10 +218,52 @@ private fun WindowDrawerContent(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                FilledTonalButton(onClick = onRequestHomeSpace) {
-                    Text("Exit Immersive")
+                FilledTonalButton(
+                    onClick = onRequestHomeSpace,
+                    modifier = Modifier.defaultMinSize(minWidth = 140.dp, minHeight = 48.dp),
+                ) {
+                    Text("Exit Immersive", fontSize = 14.sp)
                 }
             }
+
+            for (pendingClosePanel in pendingClosePanels) {
+                Material3Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Closed \"${pendingClosePanel.title}\"",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onUndoClose(pendingClosePanel.windowId) },
+                            modifier = Modifier.defaultMinSize(minWidth = 80.dp, minHeight = 48.dp),
+                        ) {
+                            Text("Undo", fontSize = 14.sp)
+                        }
+                        FilledTonalButton(
+                            onClick = { onCommitClose(pendingClosePanel.windowId) },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Text("×", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             if (windowCatalogue.isEmpty()) {
                 Text(
                     text = "No windows available",
@@ -206,7 +272,7 @@ private fun WindowDrawerContent(
                 )
             }
             for ((windowId, descriptor) in windowCatalogue) {
-                val isOpen: Boolean = windowId in openWindowIds
+                val panel: SpatialPanelState? = panelsByWindowId[windowId]
                 val label: String = descriptor.title.ifBlank { descriptor.processName }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -223,16 +289,76 @@ private fun WindowDrawerContent(
                         // instead of pushing the Open/Close button off the row.
                         modifier = Modifier.weight(1f),
                     )
-                    if (isOpen) {
-                        FilledTonalButton(onClick = { onClose(windowId) }) {
-                            Text("Close")
+                    when {
+                        panel != null && panel.isPendingClose -> {
+                            Button(
+                                onClick = { onUndoClose(windowId) },
+                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                            ) {
+                                Text("Undo", fontSize = 14.sp)
+                            }
                         }
-                    } else {
-                        Button(onClick = { onSpawn(windowId) }) {
-                            Text("Open")
+                        panel != null -> {
+                            FilledTonalButton(
+                                onClick = { onClose(windowId) },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                ),
+                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                            ) {
+                                Text("Close", fontSize = 14.sp)
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = { onSpawn(windowId) },
+                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                            ) {
+                                Text("Open", fontSize = 14.sp)
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowPendingCloseBar(
+    panel: SpatialPanelState,
+    onUndoClose: (ULong) -> Unit,
+    onCommitClose: (ULong) -> Unit,
+) {
+    Material3Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Closed \"${panel.title}\"",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = { onUndoClose(panel.windowId) },
+                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+            ) {
+                Text("Undo", fontSize = 14.sp)
+            }
+            FilledTonalButton(
+                onClick = { onCommitClose(panel.windowId) },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Text("×", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -250,8 +376,8 @@ private fun WindowChromeBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -266,18 +392,38 @@ private fun WindowChromeBar(
                     modifier = Modifier.weight(1f),
                 )
                 if (!panel.minimized) {
-                    FilledTonalButton(onClick = { onAdjustScale(panel.windowId, -SpatialPanelLayout.SCALE_STEP) }) {
-                        Text("-")
+                    FilledTonalButton(
+                        onClick = { onAdjustScale(panel.windowId, -SpatialPanelLayout.SCALE_STEP) },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Text("−", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
-                    FilledTonalButton(onClick = { onAdjustScale(panel.windowId, SpatialPanelLayout.SCALE_STEP) }) {
-                        Text("+")
+                    FilledTonalButton(
+                        onClick = { onAdjustScale(panel.windowId, SpatialPanelLayout.SCALE_STEP) },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Text("+", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                FilledTonalButton(onClick = { onToggleMinimize(panel.windowId) }) {
-                    Text(if (panel.minimized) "Restore" else "Minimize")
+                FilledTonalButton(
+                    onClick = { onToggleMinimize(panel.windowId) },
+                    modifier = Modifier.defaultMinSize(minWidth = 100.dp, minHeight = 48.dp),
+                ) {
+                    Text(
+                        text = if (panel.minimized) "Restore" else "Minimize",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
-                Button(onClick = { onClose(panel.windowId) }) {
-                    Text("x")
+                Button(
+                    onClick = { onClose(panel.windowId) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text("×", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
             if (panel.isStalled) {
@@ -310,9 +456,10 @@ private fun StallIndicator(cause: StallCause?) {
 }
 
 private const val METERS_TO_DP: Float = 1000f
-private const val DRAWER_WIDTH_DP: Float = 360f
+private const val DRAWER_WIDTH_DP: Float = 420f
 private const val DRAWER_HEIGHT_DP: Float = 640f
 private const val DRAWER_OFFSET_METERS: Float = -1.4f
-private const val CHROME_HEIGHT_DP: Float = 90f
-private const val CHROME_MIN_WIDTH_DP: Float = 320f
+private const val CHROME_HEIGHT_DP: Float = 96f
+private const val CHROME_MIN_WIDTH_DP: Float = 460f
 private const val MINIMIZED_WIDTH_METERS: Float = 0.3f
+

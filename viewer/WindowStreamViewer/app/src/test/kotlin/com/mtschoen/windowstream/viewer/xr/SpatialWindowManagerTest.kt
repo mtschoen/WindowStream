@@ -203,6 +203,79 @@ class SpatialWindowManagerTest {
     }
 
     @Test
+    fun `markPendingClose marks an open panel as pending close`() {
+        val manager = manager()
+        manager.add(1uL)
+        manager.add(2uL)
+
+        assertTrue(manager.markPendingClose(1uL))
+        assertTrue(manager.isPendingClose(1uL))
+        assertFalse(manager.isPendingClose(2uL))
+
+        val panel = manager.panels.value.single { it.windowId == 1uL }
+        assertTrue(panel.isPendingClose)
+    }
+
+    @Test
+    fun `markPendingClose on an unknown window returns false and leaves panels untouched`() {
+        val manager = manager()
+        manager.add(1uL)
+
+        assertFalse(manager.markPendingClose(99uL))
+        assertFalse(manager.isPendingClose(1uL))
+        assertFalse(manager.isPendingClose(99uL))
+    }
+
+    @Test
+    fun `cancelPendingClose clears the pending close flag`() {
+        val manager = manager()
+        manager.add(1uL)
+        manager.markPendingClose(1uL)
+        assertTrue(manager.isPendingClose(1uL))
+
+        assertTrue(manager.cancelPendingClose(1uL))
+        assertFalse(manager.isPendingClose(1uL))
+
+        val panel = manager.panels.value.single { it.windowId == 1uL }
+        assertFalse(panel.isPendingClose)
+    }
+
+    @Test
+    fun `cancelPendingClose on an unknown window returns false and leaves panels untouched`() {
+        val manager = manager()
+        manager.add(1uL)
+
+        assertFalse(manager.cancelPendingClose(99uL))
+        assertFalse(manager.isPendingClose(1uL))
+    }
+
+    @Test
+    fun `addPanel on an already open pending-close panel cancels pending close`() {
+        val manager = manager()
+        manager.add(1uL)
+        manager.markPendingClose(1uL)
+        assertTrue(manager.isPendingClose(1uL))
+
+        manager.add(1uL)
+        assertFalse(manager.isPendingClose(1uL))
+        assertEquals(1, manager.panels.value.size)
+    }
+
+    @Test
+    fun `isMinimized returns true when panel is minimized and false when restored or unknown`() {
+        val manager = manager()
+        manager.add(1uL)
+        assertFalse(manager.isMinimized(1uL))
+        assertFalse(manager.isMinimized(99uL))
+
+        manager.toggleMinimize(1uL)
+        assertTrue(manager.isMinimized(1uL))
+
+        manager.toggleMinimize(1uL)
+        assertFalse(manager.isMinimized(1uL))
+    }
+
+    @Test
     fun `removeAllPanels clears all panels and open ids`() {
         val manager = manager()
         manager.add(1uL)

@@ -124,6 +124,7 @@ open class MainActivity : ComponentActivity() {
     private val windowManager = SpatialWindowManager()
     private val windowCatalogue = MutableStateFlow<Map<ULong, WindowDescriptor>>(emptyMap())
     private val runtimes = ConcurrentHashMap<ULong, WindowRuntime>()
+    private val pendingCloseJobs = ConcurrentHashMap<ULong, Job>()
 
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private lateinit var preferences: SharedPreferences
@@ -256,7 +257,9 @@ open class MainActivity : ComponentActivity() {
             windowCatalogue = catalogue,
             panels = panels,
             onSpawn = { windowId -> openWindow(windowId) },
-            onClose = { windowId -> closeWindow(windowId) },
+            onClose = { windowId -> requestCloseWindow(windowId) },
+            onUndoClose = { windowId -> undoCloseWindow(windowId) },
+            onCommitClose = { windowId -> commitCloseWindow(windowId) },
             onToggleMinimize = { windowId -> toggleMinimize(windowId) },
             onAdjustScale = { windowId, delta -> windowManager.adjustScale(windowId, delta) },
             onSurfaceProvided = { windowId, surface -> handleSurfaceCreated(windowId, surface) },
@@ -459,6 +462,7 @@ open class MainActivity : ComponentActivity() {
         }
         scope.launch {
             liveConnection.incoming.filterIsInstance<ControlMessage.WindowRemoved>().collect { event ->
+                pendingCloseJobs.remove(event.windowId)?.cancel()
                 windowCatalogue.value = windowCatalogue.value - event.windowId
                 runOnUiThread {
                     twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
@@ -569,6 +573,8 @@ open class MainActivity : ComponentActivity() {
 
         val runtimesToTeardown = runtimes.toMap()
         runtimes.clear()
+        pendingCloseJobs.values.forEach { it.cancel() }
+        pendingCloseJobs.clear()
         runtimesToTeardown.forEach { (_, runtime) ->
             runtime.decoder?.runCatching { stop() }
             runCatching { runtime.pipelineScope.coroutineContext.job.cancel() }
@@ -595,6 +601,10 @@ open class MainActivity : ComponentActivity() {
     // ─── Window & Stream Lifecycle ───────────────────────────────────────────
 
     private fun openWindow(windowId: ULong) {
+        if (windowManager.isPendingClose(windowId)) {
+            undoCloseWindow(windowId)
+            return
+        }
         val liveConnection = connection ?: return
         val currentSessionScope = sessionScope ?: return
         if (runtimes.containsKey(windowId)) return
@@ -690,6 +700,41 @@ open class MainActivity : ComponentActivity() {
         Diagnostics.report(PipelineEvent.DecoderStarted(opened.streamId))
     }
 
+    private fun requestCloseWindow(windowId: ULong) {
+        val runtime = runtimes[windowId] ?: return
+        val streamId: Int? = runtime.streamId
+        windowManager.markPendingClose(windowId)
+        activityScope.launch {
+            if (streamId != null) {
+                runCatching { connection?.pauseStream(streamId) }
+            }
+        }
+        pendingCloseJobs.remove(windowId)?.cancel()
+        val job = activityScope.launch {
+            delay(CLOSE_UNDO_TIMEOUT_MS)
+            commitCloseWindow(windowId)
+        }
+        pendingCloseJobs[windowId] = job
+    }
+
+    private fun undoCloseWindow(windowId: ULong) {
+        pendingCloseJobs.remove(windowId)?.cancel()
+        val runtime = runtimes[windowId] ?: return
+        val streamId: Int? = runtime.streamId
+        val wasMinimized = windowManager.isMinimized(windowId)
+        windowManager.cancelPendingClose(windowId)
+        activityScope.launch {
+            if (streamId != null && !wasMinimized) {
+                runCatching { connection?.resumeStream(streamId) }
+            }
+        }
+    }
+
+    private fun commitCloseWindow(windowId: ULong) {
+        pendingCloseJobs.remove(windowId)?.cancel()
+        closeWindow(windowId)
+    }
+
     private fun closeWindow(windowId: ULong) {
         val runtime = runtimes[windowId] ?: return
         val streamId: Int? = runtime.streamId
@@ -750,6 +795,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     private suspend fun teardownRuntime(windowId: ULong) {
+        pendingCloseJobs.remove(windowId)?.cancel()
         val runtime = runtimes.remove(windowId) ?: return
         runtime.streamId?.let { multiplexer.closeStream(it) }
         runtime.decoder?.runCatching { stop() }
@@ -852,5 +898,6 @@ open class MainActivity : ComponentActivity() {
         const val PREFERENCES_NAME = "windowstream_viewer_preferences"
         const val KEY_LAST_MANUAL_ENDPOINT = "last_manual_endpoint"
         const val MULTIPLEX_EMISSION_CAPACITY = 256
+        const val CLOSE_UNDO_TIMEOUT_MS = 5000L
     }
 }
