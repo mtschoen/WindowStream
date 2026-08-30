@@ -116,6 +116,10 @@ Below is the durable ground truth and software-level end-to-end latency baseline
   - **p50 (Median)**: **17 ms** (~1 frame at 60 fps / ~2.8 frames at 165 Hz)
   - **p95**: **34 ms**
   - **Steady-State Range**: 12–17 ms
+- **Windowed (2D Home Space panel on Galaxy XR, measured 2026-08-30)**: p0 **17 ms**, p50 **33 ms**, p95 **50 ms** - about one extra vsync over
+  immersive: the in-app `convert` -> `present` pipeline was identical (p50 27 ms), so the difference is the SurfaceFlinger + XR compositor hop that
+  only the camera sees. This is the number behind the 2D-by-default / immersive-on-demand split. Caveat: that run's source was a 59.9 fps
+  3072x1728 Chrome window and WGC delivered a flat 35 fps, so re-measure both modes back to back before treating the delta as exact.
 - **Software-Level End-to-End Latency** (`convert` to `present` timestamps):
   - **p0 (Min)**: **12 ms** (≈2 frames at 165 Hz)
   - **p50 (Median)**: **24 ms** (4 frames at 165 Hz; improved from 28 ms after UDP transport fix, 2026-05-28)
@@ -220,12 +224,12 @@ adb shell am start -n com.mtschoen.windowstream.viewer/.demo.DemoActivity \
     --esa streamHosts "<ip1>,<ip2>" --eia streamPorts "<port1>,<port2>"
 ```
 
-**GXR flavor** (Samsung Galaxy XR / Android XR — immersive **spatial window manager**):
+**GXR flavor** (Samsung Galaxy XR / Android XR: 2D Home Space window by default, immersive **spatial window manager** on demand):
 
 ```bash
 ./gradlew :app:assembleGxrDebug
 adb install -r viewer/WindowStreamViewer/app/build/outputs/apk/gxr/debug/app-gxr-debug.apk
-# Launch the immersive window manager (icon-tap, or via adb):
+# Launch (icon-tap, or via adb). Opens as a 2D Home Space window; the tab bar's immersive toggle enters Full Space:
 adb shell am start -n com.mtschoen.windowstream.viewer/.app.MainActivity
 # Optional: skip discovery / auto-spawn windows by HWND:
 adb shell am start -n com.mtschoen.windowstream.viewer/.app.MainActivity \
@@ -233,14 +237,19 @@ adb shell am start -n com.mtschoen.windowstream.viewer/.app.MainActivity \
     --ela selectedWindowHwnds <hwnd1>,<hwnd2>
 ```
 
-`MainActivity` (gxr launcher) is a spatial window manager: it auto-discovers the server, shows a persistent **drawer** panel listing capturable
-windows, and spawns each picked window as its own movable `SpatialExternalSurface` panel with a **chrome bar** (close ×, minimize/restore,
-resize –/+). Multiple windows stream concurrently. Minimize pauses the stream and shrinks the panel (the surface stays mounted — no decoder churn);
-restore resumes it; resize is viewer-side panel scaling (not source-window resize). Architecture: `SpatialWindowManager` holds pure panel state
-(unit-tested); the Activity owns per-window runtime resources; `SpatialWindowManagerScene` renders the Compose-for-XR scene (coverage-excluded). Dep
-is now Jetpack XR `1.0.0-alpha13` — the old alpha04 `createSplitEngineBridge` icon-crash no longer applies. **HMD-verified 2026-05-29**
-(built, unit-tested, and confirmed on-head: 2 windows streaming live video concurrently). The on-head checklist + plan docs have since been
-retired.
+`MainActivity` (the launcher for both flavors) is ONE activity with two presentations. It starts as a 2D Home Space window (the tabbed
+shell: server list, manual `host:port`, Retry, window drawer). The tab bar's immersive toggle calls `requestFullSpace()`; the drawer's
+**Exit Immersive** calls `requestHomeSpace()`. The presentation follows `LocalSpatialCapabilities.isSpatialUiEnabled`: in Full Space it renders
+the spatial window manager (persistent **drawer** panel listing capturable windows; each picked window is its own movable `SpatialExternalSurface`
+panel with a **chrome bar**: close, minimize/restore, resize). The control connection, UDP receiver, multiplexer, decoders, and connection
+supervisor keep running across the switch; each decoder is re-pointed with `MediaCodecDecoder.setOutputSurface`, so a switch costs no reconnect
+and no `OPEN_STREAM`. Minimize pauses the stream and shrinks the panel (surface stays mounted); resize is viewer-side panel scaling. Architecture:
+`SpatialWindowManager` holds pure panel state (unit-tested); the Activity owns per-window runtime resources; `SpatialWindowManagerScene` renders
+the Compose-for-XR scene and `TwoDimensionalStreamingShell` the 2D views (both coverage-excluded). Jetpack XR `1.0.0-alpha13`.
+**HMD-verified 2026-08-30** (Galaxy XR: launch as 2D window, connect, open a window, toggle into Full Space and back with one control connection
+and no stream restart; logcat shows only `SurfaceDestroyed`/`SurfaceCreated` + `setOutputSurface` at each switch). The multi-panel spatial window
+manager itself was HMD-verified 2026-05-29 (2 windows streaming concurrently). Known: the immersive UI mis-taps easily
+([#32](https://gitea.fleet.sticktoitive.net/schoen/WindowStream/issues/32)).
 
 Force-stop any flavor with:
 
@@ -265,6 +274,9 @@ adb shell am force-stop com.mtschoen.windowstream.viewer
 
 ### Gotchas — Galaxy XR
 
+- **`android.software.xr.immersive` is not a runtime feature.** It is only the manifest `<uses-feature>` filter; `PackageManager.hasSystemFeature`
+  returns false for it on the Galaxy XR. The device reports `android.software.xr.api.spatial` (=3) and `android.software.xr.api.openxr`. Gate
+  immersive affordances on `LocalSpatialCapabilities` / `SpatialCapabilities`, or on `android.software.xr.api.spatial` if a static check is needed.
 - **Radio parks off-head.** HMD Wi-Fi stops routing packets when the proximity sensor reports "off face." Wear it or block the sensor with a card to
   keep it alive during multi-minute tests. Don't leave the card there long — thermal risk.
 - **Wi-Fi after OS update.** Toggle Wi-Fi off/on once after a big update — the driver can be wedged with a valid IP but no actual traffic.
