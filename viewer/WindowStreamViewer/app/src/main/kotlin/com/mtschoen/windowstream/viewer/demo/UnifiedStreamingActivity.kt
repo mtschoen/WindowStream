@@ -673,23 +673,27 @@ class UnifiedStreamingActivity : Activity() {
         // attempts against the identical endpoint racing each other, which endpoint equality
         // alone cannot tell apart; checking the supervisor's state verifies the supervisor is
         // still waiting for this connect attempt.
-        val scope: CoroutineScope
-        synchronized(this) {
+        // close() suspends, so it cannot run inside the monitor: decide under the lock, act after.
+        val scope: CoroutineScope? = synchronized(this) {
             val currentState: ConnectionState = connectionSupervisor.state.value
             if (currentState !is ConnectionState.Connecting ||
                 currentState.endpoint != endpoint ||
                 attemptId != latestConnectAttemptId
             ) {
-                Log.i(TAG, "discarding superseded connection to ${endpoint.displayName}")
-                runCatching { liveConnection.close() }
-                return
+                null
+            } else {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).also { created ->
+                    sessionScope = created
+                    connection = liveConnection
+                    activeSessionEndpoint = endpoint
+                    dispatch(ConnectionEvent.ConnectSucceeded(endpoint, attemptId))
+                }
             }
-
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            sessionScope = scope
-            connection = liveConnection
-            activeSessionEndpoint = endpoint
-            dispatch(ConnectionEvent.ConnectSucceeded(endpoint, attemptId))
+        }
+        if (scope == null) {
+            Log.i(TAG, "discarding superseded connection to ${endpoint.displayName}")
+            runCatching { liveConnection.close() }
+            return
         }
 
         // Seed window catalogue from ServerHello.

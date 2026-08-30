@@ -50,6 +50,12 @@ class ConnectionEndpointTest {
     @Test
     fun `two manual endpoints with different host or port are different servers`() {
         assertFalse(ConnectionEndpoint.representSameServer(manualA, manualB))
+        assertFalse(
+            ConnectionEndpoint.representSameServer(
+                manualA,
+                ConnectionEndpoint.Manual(manualA.host, manualA.port + 1)
+            )
+        )
     }
 
     @Test
