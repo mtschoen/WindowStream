@@ -42,6 +42,17 @@ public sealed class CoordinatorControlServer : IAsyncDisposable
 
     public int TcpPort => _tcpAcceptor.LocalPort;
 
+    internal bool HasActiveChannel
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _activeChannel is not null;
+            }
+        }
+    }
+
     public IPEndPoint? ActiveViewerEndpoint
     {
         get
@@ -125,7 +136,7 @@ public sealed class CoordinatorControlServer : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // Lifecycle cancelled — normal shutdown.
+            // Lifecycle cancelled - normal shutdown.
         }
     }
 

@@ -84,7 +84,7 @@ public sealed class FragmenterSendLoop
         }
         catch (SocketException socketException)
         {
-            ReportSendFailure(streamId, socketException.ErrorCode, socketException.Message);
+            ReportSendFailure(streamId, (int)socketException.SocketErrorCode, socketException.Message);
         }
         catch (ObjectDisposedException disposedException)
         {

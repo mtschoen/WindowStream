@@ -555,17 +555,41 @@ public sealed class CoordinatorControlServerTests
 
         // Open a stream as a viewer, then drop the viewer before the stream exits.
         var viewer = await harness.ConnectAndHandshakeAsync(cancellation.Token);
+        Assert.True(harness.Server.HasActiveChannel);
+
         await viewer.SendAsync(new OpenStreamMessage(WindowId: 1), cancellation.Token);
         _ = await NextNonHeartbeatAsync<StreamStartedMessage>(viewer, cancellation.Token);
         await viewer.DisposeAsync();
 
         // Wait for the server to observe the disconnect.
-        await PollUntilAsync(() => harness.Server.ActiveViewerEndpoint is null, cancellation.Token);
-        await Task.Delay(50, cancellation.Token);
+        await PollUntilAsync(() => !harness.Server.HasActiveChannel, cancellation.Token);
 
-        // Now fire StreamEnded — must not throw, no channel to write to.
+        TaskCompletionSource<StreamEndedEventArguments> endedSource = new();
+        harness.Supervisor.StreamEnded += (_, arguments) => endedSource.TrySetResult(arguments);
+
+        // Now fire StreamEnded - must not throw, no channel to write to.
         harness.Launcher.Launched.Single().SimulateEncoderFailure();
-        await Task.Delay(50, cancellation.Token);
+        var ended = await endedSource.Task.WaitAsync(cancellation.Token);
+        Assert.Equal(1, ended.StreamId);
+        Assert.Equal(StreamStoppedReason.EncoderFailed, ended.Reason);
+    }
+
+    [Fact]
+    public async Task StreamEnded_WhenNoViewerConnected_IsNoOp()
+    {
+        using var cancellation = new CancellationTokenSource(DefaultTestTimeout);
+        await using var harness = CoordinatorControlServerTestHarness.Start();
+        Assert.False(harness.Server.HasActiveChannel);
+
+        TaskCompletionSource<StreamEndedEventArguments> endedSource = new();
+        harness.Supervisor.StreamEnded += (_, arguments) => endedSource.TrySetResult(arguments);
+
+        await harness.Supervisor.StartStreamAsync(
+            windowId: 1, hwnd: 0x100, DefaultEncoder(), cancellation.Token);
+        harness.Launcher.Launched.Single().SimulateEncoderFailure();
+        var ended = await endedSource.Task.WaitAsync(cancellation.Token);
+        Assert.Equal(1, ended.StreamId);
+        Assert.Equal(StreamStoppedReason.EncoderFailed, ended.Reason);
     }
 
     [Fact]
