@@ -13,6 +13,11 @@ namespace WindowStream.Core.Session.Adapters;
 [ExcludeFromCodeCoverage(Justification = "Native UDP socket wrapper; FakeUdpVideoSender + PacketHeader covers framing in isolation.")]
 public sealed class UdpVideoSenderAdapter : IUdpVideoSender
 {
+    // SIO_UDP_CONNRESET. Left on, a Windows UDP socket throws WSAECONNRESET (10054) on its
+    // NEXT send after an earlier datagram drew an ICMP port-unreachable reply, which a
+    // viewer produces whenever it stops listening.
+    const int SocketIoControlUdpConnectionReset = unchecked((int)(0x80000000U | 0x18000000U | 12));
+
     UdpClient? _udpClient;
     IPEndPoint? _localEndpoint;
     bool _disposed;
@@ -23,11 +28,30 @@ public sealed class UdpVideoSenderAdapter : IUdpVideoSender
     public Task BindAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
     {
         _udpClient = new UdpClient(endpoint);
+        DisableWindowsConnectionReset(_udpClient);
         _localEndpoint = (IPEndPoint?)_udpClient.Client.LocalEndPoint
             ?? throw new InvalidOperationException("Socket has no LocalEndPoint immediately after binding.");
         return Task.CompletedTask;
     }
 #pragma warning restore CA1725
+
+    static void DisableWindowsConnectionReset(UdpClient udpClient)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            udpClient.Client.IOControl(SocketIoControlUdpConnectionReset, new byte[] { 0 }, null);
+        }
+        catch (SocketException socketException)
+        {
+            Console.Error.WriteLine(
+                $"[udp] SIO_UDP_CONNRESET ioctl failed ({socketException.SocketErrorCode}); sends can fail after an ICMP port-unreachable reply.");
+        }
+    }
 
     public async Task SendPacketAsync(FragmentedPacket packet, IPEndPoint destination, CancellationToken cancellationToken)
     {

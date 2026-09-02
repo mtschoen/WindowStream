@@ -334,4 +334,37 @@ public abstract record PipelineEvent
             Severity = Severity.Warning;
         }
     }
+
+    // Reported once per failure burst, not once per datagram: a viewer that has stopped
+    // listening fails every send until it comes back.
+    public sealed record UdpSendFailed : PipelineEvent
+    {
+        public int SocketErrorCode { get; init; }
+        public required string Message { get; init; }
+
+        [SetsRequiredMembers]
+        public UdpSendFailed(int StreamId, int SocketErrorCode, string Message)
+        {
+            this.StreamId = StreamId;
+            this.SocketErrorCode = SocketErrorCode;
+            this.Message = Message;
+            Severity = Severity.Warning;
+        }
+    }
+
+    // A send loop that ends while the coordinator is still running has taken every stream
+    // with it, so it is an Error even when the completion itself looks clean.
+    public sealed record SendLoopEnded : PipelineEvent
+    {
+        public required string Loop { get; init; }
+        public string? Error { get; init; }
+
+        [SetsRequiredMembers]
+        public SendLoopEnded(string Loop, string? Error)
+        {
+            this.Loop = Loop;
+            this.Error = Error;
+            Severity = Severity.Error;
+        }
+    }
 }

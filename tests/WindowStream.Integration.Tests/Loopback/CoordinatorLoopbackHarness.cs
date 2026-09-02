@@ -5,10 +5,12 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging.Abstractions;
 using WindowStream.Core.Capture;
 using WindowStream.Core.Capture.Windows;
 using WindowStream.Core.Encode;
 using WindowStream.Core.Hosting;
+using WindowStream.Core.Observability;
 using WindowStream.Core.Protocol;
 using WindowStream.Core.Session;
 using WindowStream.Core.Session.Adapters;
@@ -173,8 +175,14 @@ sealed class CoordinatorLoopbackHarness : IAsyncDisposable
         };
 
         var shedderLoopTask = Task.Run(() => loadShedder.RunAsync(lifecycle.Token), lifecycle.Token);
+        // Same loop the coordinator runs, so loopback tests exercise the production send path.
+        var fragmenterSendLoop = new FragmenterSendLoop(
+            shedderOutput.Reader,
+            udpSender,
+            () => controlServer.ActiveViewerEndpoint,
+            new Diagnostics(NullLogger.Instance));
         var fragmenterLoopTask = Task.Run(
-            () => RunFragmenterLoopAsync(shedderOutput, udpSender, controlServer, lifecycle.Token),
+            () => fragmenterSendLoop.RunAsync(lifecycle.Token),
             lifecycle.Token);
 
         Task? enumerationLoopTask = null;
@@ -236,41 +244,6 @@ sealed class CoordinatorLoopbackHarness : IAsyncDisposable
         return new WorkerProcessLauncher(executablePath);
     }
 #pragma warning restore CA1859
-
-    static async Task RunFragmenterLoopAsync(
-        Channel<TaggedChunk> shedderOutput,
-        UdpVideoSenderAdapter udpSender,
-        CoordinatorControlServer controlServer,
-        CancellationToken cancellationToken)
-    {
-        var sequence = 0;
-        try
-        {
-            await foreach (var chunk in shedderOutput.Reader.ReadAllAsync(cancellationToken))
-            {
-                var destination = controlServer.ActiveViewerEndpoint;
-                if (destination is null)
-                {
-                    continue;
-                }
-                var currentSequence = Interlocked.Increment(ref sequence) - 1;
-                foreach (var packet in NalFragmenter.Fragment(
-                    streamId: chunk.StreamId,
-                    sequence: currentSequence,
-                    presentationTimestampMicroseconds: (long)chunk.Frame.PresentationTimestampMicroseconds,
-                    isIdrFrame: chunk.Frame.IsKeyframe,
-                    nalUnit: chunk.Frame.Payload))
-                {
-                    await udpSender.SendPacketAsync(packet, destination, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // normal shutdown
-        }
-    }
 
     static async Task RunEnumerationLoopAsync(
         WgcCaptureSource captureSource,

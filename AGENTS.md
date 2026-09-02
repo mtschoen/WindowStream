@@ -56,6 +56,13 @@ symbols are exported.
 - **NV12 pool BindFlags.** For NVENC encoding, the pool textures must carry `D3D11_BIND_RENDER_TARGET` (and `D3D11_BIND_SHADER_RESOURCE` so the same
   texture also serves as the video-processor input view). `FFmpegNvencEncoder.OpenCodecAndAssignOptions` sets this explicitly — the default D3D11VA
   `BindFlags` (decoder + shader resource) cause `E_INVALIDARG` on `av_hwframe_ctx_init` because NVENC rejects decode-only bind flags.
+- **A UDP send can fail on Windows even though UDP is connectionless.** When a datagram draws an ICMP port-unreachable reply, Windows latches the
+  error onto the sending socket and throws `SocketException` WSAECONNRESET (10054) on that socket's NEXT send. The Galaxy XR viewer produces exactly
+  that reply whenever its app leaves the TOP process state (minimize, off-head), so a routine minimize used to end the fragmenter loop and black out
+  every stream until the server was restarted, with nothing logged (issue #41). Two defences, keep both: `UdpVideoSenderAdapter` clears
+  `SIO_UDP_CONNRESET` at bind time so the socket stops surfacing the ICMP reply at all, and `FragmenterSendLoop` guards each send and reports
+  `UdpSendFailed` instead of unwinding. `OperationCanceledException` is the only exit path a send loop may have, and `SendLoopObserver` reports
+  `SendLoopEnded` if one ends anyway while the coordinator is still up.
 
 ### Open future work
 
@@ -350,6 +357,11 @@ Pull via `adb pull /storage/emulated/0/Android/data/com.mtschoen.windowstream.vi
 
 **What's NOT in the pipeline event stream:** `[FRAMECOUNT]` per-frame markers stay on stderr / logcat — they would flood the in-app buffer + balloon
 the file. The diagnostic boundary is *stage transitions and errors*, not per-frame.
+
+**Transport events:** `UdpSendFailed` (Warning) carries the stream id, the socket error code, and the message for a datagram the server could not
+send. It is rate-limited to one report per failure burst: the first failure is reported, and further failures stay suppressed until a send succeeds,
+because a viewer that has stopped listening fails every send. `SendLoopEnded` (Error) fires if the shedder or fragmenter loop ends while the
+coordinator is still running; that is always a bug, since a black screen is the only other symptom.
 
 ### Source stall detection
 

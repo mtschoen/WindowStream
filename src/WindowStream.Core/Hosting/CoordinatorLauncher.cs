@@ -13,7 +13,6 @@ using WindowStream.Core.Protocol;
 using WindowStream.Core.Session;
 using WindowStream.Core.Session.Adapters;
 using WindowStream.Core.Session.Input;
-using WindowStream.Core.Transport;
 
 namespace WindowStream.Core.Hosting;
 
@@ -187,10 +186,21 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         };
 
         // Spin up loops: load shedder, fragmenter+UDP sender, window enumerator, watchdog ticker.
+        var fragmenterSendLoop = new FragmenterSendLoop(
+            shedderOutput.Reader, udpSender, () => controlServer.ActiveViewerEndpoint, _diagnostics);
         var shedderLoop = Task.Run(() => shedder.RunAsync(cancellationToken), cancellationToken);
         var fragmenterLoop = Task.Run(
-            () => RunFragmenterLoopAsync(shedderOutput, udpSender, controlServer, cancellationToken),
+            () => fragmenterSendLoop.RunAsync(cancellationToken),
             cancellationToken);
+
+        // Both loops carry every stream's bytes; an early exit is silent otherwise.
+        // CA2025: the observer only reads the completed loop's status, it does not touch the
+        // disposables the loop closed over, and both loops are drained before scope exit.
+#pragma warning disable CA2025
+        _ = SendLoopObserver.Observe(shedderLoop, "shedder", _diagnostics, cancellationToken);
+        _ = SendLoopObserver.Observe(fragmenterLoop, "fragmenter", _diagnostics, cancellationToken);
+#pragma warning restore CA2025
+
         var enumerationLoop = Task.Run(
             () => RunEnumerationLoopAsync(
                 captureSource, registry, controlServer, windowIdToHwnd, windowIdToDescriptor,
@@ -311,41 +321,6 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
             bitrateBitsPerSecond: bitrateBitsPerSecond,
             groupOfPicturesLength: environmentSettings.GroupOfPicturesLength,
             safetyKeyframeIntervalSeconds: 1);
-    }
-
-    static async Task RunFragmenterLoopAsync(
-        Channel<TaggedChunk> shedderOutput,
-        UdpVideoSenderAdapter udpSender,
-        CoordinatorControlServer controlServer,
-        CancellationToken cancellationToken)
-    {
-        var sequence = 0;
-        try
-        {
-            await foreach (var chunk in shedderOutput.Reader.ReadAllAsync(cancellationToken))
-            {
-                var destination = controlServer.ActiveViewerEndpoint;
-                if (destination is null)
-                {
-                    continue;
-                }
-                var currentSequence = Interlocked.Increment(ref sequence) - 1;
-                foreach (var packet in NalFragmenter.Fragment(
-                    streamId: chunk.StreamId,
-                    sequence: currentSequence,
-                    presentationTimestampMicroseconds: (long)chunk.Frame.PresentationTimestampMicroseconds,
-                    isIdrFrame: chunk.Frame.IsKeyframe,
-                    nalUnit: chunk.Frame.Payload))
-                {
-                    await udpSender.SendPacketAsync(packet, destination, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
     }
 
     static async Task RunEnumerationLoopAsync(
