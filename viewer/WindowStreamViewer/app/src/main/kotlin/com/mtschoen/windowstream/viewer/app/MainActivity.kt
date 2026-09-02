@@ -253,9 +253,11 @@ open class MainActivity : ComponentActivity() {
     private fun WindowManagerSpatialScene() {
         val catalogue by windowCatalogue.collectAsState()
         val panels by windowManager.panels.collectAsState()
+        val connectionState by connectionSupervisor.state.collectAsState()
         SpatialWindowManagerScene(
             windowCatalogue = catalogue,
             panels = panels,
+            connectionState = connectionState,
             onSpawn = { windowId -> openWindow(windowId) },
             onClose = { windowId -> requestCloseWindow(windowId) },
             onUndoClose = { windowId -> undoCloseWindow(windowId) },
@@ -265,6 +267,7 @@ open class MainActivity : ComponentActivity() {
             onSurfaceProvided = { windowId, surface -> handleSurfaceCreated(windowId, surface) },
             onSurfaceDestroyed = { windowId -> handleSurfaceDestroyed(windowId) },
             onRequestHomeSpace = { exitImmersive() },
+            onRetryRequested = { dispatch(ConnectionEvent.UserRetried) },
         )
     }
 

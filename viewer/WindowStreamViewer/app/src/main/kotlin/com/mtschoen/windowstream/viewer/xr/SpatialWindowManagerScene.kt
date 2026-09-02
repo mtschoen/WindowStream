@@ -19,11 +19,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mtschoen.windowstream.viewer.connection.ConnectionState
+import com.mtschoen.windowstream.viewer.connection.ConnectionStatusText
 import com.mtschoen.windowstream.viewer.control.StallCause
 import com.mtschoen.windowstream.viewer.demo.stallCauseSuffix
 import androidx.xr.compose.spatial.Subspace
@@ -43,7 +46,9 @@ import com.mtschoen.windowstream.viewer.control.WindowDescriptor
  *
  * Renders, inside a single [Subspace]:
  * - a persistent **drawer** panel listing the server's window catalogue; tapping
- *   a window spawns it (or is shown as already-open),
+ *   a window spawns it (or is shown as already-open), plus the connection status
+ *   and a retry control so a dropped connection is recoverable without leaving
+ *   Full Space,
  * - one **window panel** per open stream - a movable [SpatialColumn] holding a
  *   2D chrome bar ([SpatialPanel], which captures input) above the video
  *   ([SpatialExternalSurface], which does not).
@@ -60,6 +65,7 @@ import com.mtschoen.windowstream.viewer.control.WindowDescriptor
 fun SpatialWindowManagerScene(
     windowCatalogue: Map<ULong, WindowDescriptor>,
     panels: List<SpatialPanelState>,
+    connectionState: ConnectionState,
     onSpawn: (ULong) -> Unit,
     onClose: (ULong) -> Unit,
     onToggleMinimize: (ULong) -> Unit,
@@ -69,6 +75,7 @@ fun SpatialWindowManagerScene(
     onUndoClose: (ULong) -> Unit = {},
     onCommitClose: (ULong) -> Unit = {},
     onRequestHomeSpace: () -> Unit = {},
+    onRetryRequested: () -> Unit = {},
 ) {
     Subspace {
         // Drawer: fixed to the left of the panel fan.
@@ -85,11 +92,13 @@ fun SpatialWindowManagerScene(
             WindowDrawerContent(
                 windowCatalogue = windowCatalogue,
                 panels = panels,
+                connectionState = connectionState,
                 onSpawn = onSpawn,
                 onClose = onClose,
                 onUndoClose = onUndoClose,
                 onCommitClose = onCommitClose,
                 onRequestHomeSpace = onRequestHomeSpace,
+                onRetryRequested = onRetryRequested,
             )
         }
 
@@ -190,11 +199,13 @@ private fun WindowPanelColumn(
 private fun WindowDrawerContent(
     windowCatalogue: Map<ULong, WindowDescriptor>,
     panels: List<SpatialPanelState>,
+    connectionState: ConnectionState,
     onSpawn: (ULong) -> Unit,
     onClose: (ULong) -> Unit,
     onUndoClose: (ULong) -> Unit,
     onCommitClose: (ULong) -> Unit,
     onRequestHomeSpace: () -> Unit,
+    onRetryRequested: () -> Unit,
 ) {
     val panelsByWindowId: Map<ULong, SpatialPanelState> = panels.associateBy { it.windowId }
     val pendingClosePanels: List<SpatialPanelState> = panels.filter { it.isPendingClose }
@@ -225,6 +236,11 @@ private fun WindowDrawerContent(
                     Text("Exit Immersive", fontSize = 14.sp)
                 }
             }
+
+            ConnectionStatusRow(
+                connectionState = connectionState,
+                onRetryRequested = onRetryRequested,
+            )
 
             for (pendingClosePanel in pendingClosePanels) {
                 Material3Surface(
@@ -321,6 +337,47 @@ private fun WindowDrawerContent(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Connection status line and retry control for the spatial drawer. Wording and
+ * enable state come from [ConnectionStatusText], the same pure logic the 2D
+ * drawer ([com.mtschoen.windowstream.viewer.demo.WindowDrawerOverlay]) uses, so
+ * a dropped connection is recoverable without exiting Full Space.
+ *
+ * The retry control is always laid out and ghosted when it does not apply,
+ * matching [com.mtschoen.windowstream.viewer.demo.WindowDrawerOverlay]'s
+ * convention of never popping controls in or out on transient state.
+ */
+@Composable
+private fun ConnectionStatusRow(
+    connectionState: ConnectionState,
+    onRetryRequested: () -> Unit,
+) {
+    val isRetryable: Boolean = ConnectionStatusText.isRetryable(connectionState)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = ConnectionStatusText.describe(connectionState),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        FilledTonalButton(
+            onClick = onRetryRequested,
+            enabled = isRetryable,
+            modifier = Modifier
+                .defaultMinSize(minWidth = 84.dp, minHeight = 48.dp)
+                .alpha(if (isRetryable) 1f else GHOSTED_ALPHA),
+        ) {
+            Text("Retry", fontSize = 14.sp)
         }
     }
 }
@@ -462,4 +519,5 @@ private const val DRAWER_OFFSET_METERS: Float = -1.4f
 private const val CHROME_HEIGHT_DP: Float = 96f
 private const val CHROME_MIN_WIDTH_DP: Float = 460f
 private const val MINIMIZED_WIDTH_METERS: Float = 0.3f
+private const val GHOSTED_ALPHA: Float = 0.4f
 

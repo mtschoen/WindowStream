@@ -240,7 +240,8 @@ adb shell am start -n com.mtschoen.windowstream.viewer/.app.MainActivity \
 `MainActivity` (the launcher for both flavors) is ONE activity with two presentations. It starts as a 2D Home Space window (the tabbed
 shell: server list, manual `host:port`, Retry, window drawer). The tab bar's immersive toggle calls `requestFullSpace()`; the drawer's
 **Exit Immersive** calls `requestHomeSpace()`. The presentation follows `LocalSpatialCapabilities.isSpatialUiEnabled`: in Full Space it renders
-the spatial window manager (persistent **drawer** panel listing capturable windows; each picked window is its own movable `SpatialExternalSurface`
+the spatial window manager (persistent **drawer** panel listing capturable windows, plus a connection status line and a **Retry** control so a
+dropped connection is recoverable without leaving Full Space; each picked window is its own movable `SpatialExternalSurface`
 panel with a **chrome bar**: close, minimize/restore, resize). The control connection, UDP receiver, multiplexer, decoders, and connection
 supervisor keep running across the switch; each decoder is re-pointed with `MediaCodecDecoder.setOutputSurface`, so a switch costs no reconnect
 and no `OPEN_STREAM`. Minimize pauses the stream and shrinks the panel (surface stays mounted); resize is viewer-side panel scaling. Architecture:
