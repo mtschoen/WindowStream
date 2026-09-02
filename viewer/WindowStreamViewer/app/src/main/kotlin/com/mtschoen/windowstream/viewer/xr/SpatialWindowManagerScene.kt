@@ -17,6 +17,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as Material3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -38,6 +41,7 @@ import androidx.xr.compose.subspace.layout.SubspaceModifier
 import androidx.xr.compose.subspace.layout.height
 import androidx.xr.compose.subspace.layout.movable
 import androidx.xr.compose.subspace.layout.offset
+import androidx.xr.compose.subspace.layout.rotate
 import androidx.xr.compose.subspace.layout.width
 import com.mtschoen.windowstream.viewer.control.WindowDescriptor
 
@@ -77,44 +81,52 @@ fun SpatialWindowManagerScene(
     onRequestHomeSpace: () -> Unit = {},
     onRetryRequested: () -> Unit = {},
 ) {
-    Subspace {
-        // Drawer: fixed to the left of the panel fan.
-        SpatialPanel(
-            modifier = SubspaceModifier
-                .width(DRAWER_WIDTH_DP.dp)
-                .height(DRAWER_HEIGHT_DP.dp)
-                .offset(
-                    x = (DRAWER_OFFSET_METERS * METERS_TO_DP).dp,
-                    z = (-PanelPlacement.DEFAULT_DISTANCE_METERS * METERS_TO_DP).dp,
+    // Placement is physical, not reading order: the subspace offset modifier mirrors x under
+    // right-to-left locales, which would put the drawer on the right while still yawed left.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Subspace {
+            // Drawer: an arm's reach away on a leftward bearing, yawed back toward
+            // the origin so the user reads it square on rather than edge on. The
+            // offset must precede the rotation; see DrawerPlacement for the yaw
+            // sign and the modifier-order derivation.
+            SpatialPanel(
+                modifier = SubspaceModifier
+                    .width((DrawerPlacement.WIDTH_METERS * METERS_TO_DP).dp)
+                    .height((DrawerPlacement.HEIGHT_METERS * METERS_TO_DP).dp)
+                    .offset(
+                        x = (DRAWER_HORIZONTAL_OFFSET_METERS * METERS_TO_DP).dp,
+                        z = (DRAWER_DEPTH_OFFSET_METERS * METERS_TO_DP).dp,
+                    )
+                    .rotate(yaw = DRAWER_FACING_YAW_DEGREES)
+                    .movable()
+            ) {
+                WindowDrawerContent(
+                    windowCatalogue = windowCatalogue,
+                    panels = panels,
+                    connectionState = connectionState,
+                    onSpawn = onSpawn,
+                    onClose = onClose,
+                    onUndoClose = onUndoClose,
+                    onCommitClose = onCommitClose,
+                    onRequestHomeSpace = onRequestHomeSpace,
+                    onRetryRequested = onRetryRequested,
                 )
-                .movable()
-        ) {
-            WindowDrawerContent(
-                windowCatalogue = windowCatalogue,
-                panels = panels,
-                connectionState = connectionState,
-                onSpawn = onSpawn,
-                onClose = onClose,
-                onUndoClose = onUndoClose,
-                onCommitClose = onCommitClose,
-                onRequestHomeSpace = onRequestHomeSpace,
-                onRetryRequested = onRetryRequested,
-            )
-        }
+            }
 
-        panels.forEachIndexed { index, panel ->
-            val slotXMeters: Float = SpatialPanelLayout.computeSlotOffsetMeters(index, panels.size)
-            WindowPanelColumn(
-                panel = panel,
-                slotXMeters = slotXMeters,
-                onClose = onClose,
-                onUndoClose = onUndoClose,
-                onCommitClose = onCommitClose,
-                onToggleMinimize = onToggleMinimize,
-                onAdjustScale = onAdjustScale,
-                onSurfaceProvided = onSurfaceProvided,
-                onSurfaceDestroyed = onSurfaceDestroyed,
-            )
+            panels.forEachIndexed { index, panel ->
+                val slotXMeters: Float = SpatialPanelLayout.computeSlotOffsetMeters(index, panels.size)
+                WindowPanelColumn(
+                    panel = panel,
+                    slotXMeters = slotXMeters,
+                    onClose = onClose,
+                    onUndoClose = onUndoClose,
+                    onCommitClose = onCommitClose,
+                    onToggleMinimize = onToggleMinimize,
+                    onAdjustScale = onAdjustScale,
+                    onSurfaceProvided = onSurfaceProvided,
+                    onSurfaceDestroyed = onSurfaceDestroyed,
+                )
+            }
         }
     }
 }
@@ -513,9 +525,17 @@ private fun StallIndicator(cause: StallCause?) {
 }
 
 private const val METERS_TO_DP: Float = 1000f
-private const val DRAWER_WIDTH_DP: Float = 420f
-private const val DRAWER_HEIGHT_DP: Float = 640f
-private const val DRAWER_OFFSET_METERS: Float = -1.4f
+private val DRAWER_HORIZONTAL_OFFSET_METERS: Float = DrawerPlacement.horizontalOffsetMeters(
+    DrawerPlacement.DEFAULT_DISTANCE_METERS,
+    DrawerPlacement.DEFAULT_LEFTWARD_BEARING_DEGREES,
+)
+private val DRAWER_DEPTH_OFFSET_METERS: Float = DrawerPlacement.depthOffsetMeters(
+    DrawerPlacement.DEFAULT_DISTANCE_METERS,
+    DrawerPlacement.DEFAULT_LEFTWARD_BEARING_DEGREES,
+)
+private val DRAWER_FACING_YAW_DEGREES: Float = DrawerPlacement.facingYawDegrees(
+    DrawerPlacement.DEFAULT_LEFTWARD_BEARING_DEGREES,
+)
 private const val CHROME_HEIGHT_DP: Float = 96f
 private const val CHROME_MIN_WIDTH_DP: Float = 460f
 private const val MINIMIZED_WIDTH_METERS: Float = 0.3f

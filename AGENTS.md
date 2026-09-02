@@ -265,15 +265,20 @@ adb shell am start -n com.mtschoen.windowstream.viewer/.app.MainActivity \
 `MainActivity` (the launcher for both flavors) is ONE activity with two presentations. It starts as a 2D Home Space window (the tabbed
 shell: server list, manual `host:port`, Retry, window drawer). The tab bar's immersive toggle calls `requestFullSpace()`; the drawer's
 **Exit Immersive** calls `requestHomeSpace()`. The presentation follows `LocalSpatialCapabilities.isSpatialUiEnabled`: in Full Space it renders
-the spatial window manager (persistent **drawer** panel listing capturable windows, plus a connection status line and a **Retry** control so a
-dropped connection is recoverable without leaving Full Space; each picked window is its own movable `SpatialExternalSurface`
+the spatial window manager (persistent **drawer** panel listing capturable windows, placed 1 m out on a 35-degree bearing to the user's left and
+yawed back to face them - pose math and the yaw-sign derivation live in `DrawerPlacement` - plus a connection status line and a **Retry**
+control so a dropped connection is recoverable without leaving Full Space; each picked window is its own movable `SpatialExternalSurface`
 panel with a **chrome bar**: close, minimize/restore, resize). The control connection, UDP receiver, multiplexer, decoders, and connection
-supervisor keep running across the switch; each decoder is re-pointed with `MediaCodecDecoder.setOutputSurface`, so a switch costs no reconnect
-and no `OPEN_STREAM`. Minimize pauses the stream and shrinks the panel (surface stays mounted); resize is viewer-side panel scaling. Architecture:
+supervisor keep running across the switch. The decoder does not: the dying presentation's surface is destroyed, so its codec is released with it
+(`handleSurfaceDestroyed` stops the decoder and clears `runtime.decoder`), and the new presentation's surface starts a fresh decoder plus a
+keyframe request (`handleSurfaceCreated` -> `startDecoderForStream`). `MediaCodecDecoder.setOutputSurface` stays the fast path only while the
+codec is still alive. Either way a switch costs no reconnect and no `OPEN_STREAM`; the stream, the multiplexer flow, the sink, and the per-window
+pipeline scope all survive. `SurfaceTransitionPlanner` holds that decision as pure, unit-tested logic.
+Minimize pauses the stream and shrinks the panel (surface stays mounted); resize is viewer-side panel scaling. Architecture:
 `SpatialWindowManager` holds pure panel state (unit-tested); the Activity owns per-window runtime resources; `SpatialWindowManagerScene` renders
 the Compose-for-XR scene and `TwoDimensionalStreamingShell` the 2D views (both coverage-excluded). Jetpack XR `1.0.0-alpha13`.
 **HMD-verified 2026-08-30** (Galaxy XR: launch as 2D window, connect, open a window, toggle into Full Space and back with one control connection
-and no stream restart; logcat shows only `SurfaceDestroyed`/`SurfaceCreated` + `setOutputSurface` at each switch). The multi-panel spatial window
+and no stream restart; logcat shows `SurfaceDestroyed`/`SurfaceCreated` and one decoder cycle at each switch). The multi-panel spatial window
 manager itself was HMD-verified 2026-05-29 (2 windows streaming concurrently). Known: the immersive UI mis-taps easily
 ([#32](https://gitea.fleet.sticktoitive.net/schoen/WindowStream/issues/32)).
 
@@ -307,6 +312,11 @@ adb shell am force-stop com.mtschoen.windowstream.viewer
   keep it alive during multi-minute tests. Don't leave the card there long — thermal risk.
 - **Wi-Fi after OS update.** Toggle Wi-Fi off/on once after a big update — the driver can be wedged with a valid IP but no actual traffic.
 - **adb over Wi-Fi across sleep** — connection may drop when HMD sleeps. Reconnect with `adb connect <ip>:5555` after waking.
+- **Never leave a codec attached to a destroyed surface.** Once the BufferQueue force-disconnects `API_MEDIA`, the decoder dequeues from a dead
+  surface and dies with `err 0x80000000 ... while in state STARTED` within a few hundred milliseconds. Whether the replacement surface arrives
+  first is a race, so the codec must be released in the surface-destroyed callback rather than re-pointed afterwards. Related: a `MediaCodec`
+  callback runs on the main looper, so an `IllegalStateException` escaping one kills the process. Every codec call inside a callback (and inside
+  the decode job) is guarded in `MediaCodecDecoder`.
 
 ### Debugging tips
 

@@ -38,6 +38,8 @@ import com.mtschoen.windowstream.viewer.control.MultiStreamControlConnection
 import com.mtschoen.windowstream.viewer.control.StreamLifecycleEvent
 import com.mtschoen.windowstream.viewer.control.WindowDescriptor
 import com.mtschoen.windowstream.viewer.decoder.MediaCodecDecoder
+import com.mtschoen.windowstream.viewer.decoder.SurfaceCreatedPlan
+import com.mtschoen.windowstream.viewer.decoder.SurfaceTransitionPlanner
 import com.mtschoen.windowstream.viewer.demo.KeyEventTranslator
 import com.mtschoen.windowstream.viewer.demo.ObservabilityOverlay
 import com.mtschoen.windowstream.viewer.demo.TwoDimensionalStreamingShell
@@ -68,6 +70,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Unified WindowStream Viewer Activity.
@@ -76,8 +79,10 @@ import java.util.concurrent.ConcurrentHashMap
  * presentation inside a single Activity.
  *
  * Mode transitions (entering / exiting immersive mode via requestFullSpace / requestHomeSpace)
- * keep the same MultiStreamControlConnection, decoders, and UDP transport receiver alive,
- * seamlessly swapping the decoder output surfaces without reconnecting or re-opening streams.
+ * keep the same MultiStreamControlConnection, stream, and UDP transport receiver alive.
+ * The old presentation destroys its output surface and the new one creates another, so the
+ * codec is released with the dying surface and a fresh decoder is started on the new one;
+ * neither a reconnect nor an OPEN_STREAM is involved.
  */
 open class MainActivity : ComponentActivity() {
 
@@ -89,6 +94,18 @@ open class MainActivity : ComponentActivity() {
         @Volatile var decoder: MediaCodecDecoder? = null
         @Volatile var latestWidth: Int = 1920
         @Volatile var latestHeight: Int = 1080
+        @Volatile var hasOutputSurface: Boolean = false
+        private val isDecoderStartInFlight = AtomicBoolean(false)
+
+        /** A live decoder exists or one is being started; no second start may begin. */
+        val isDecoderPresent: Boolean
+            get() = isDecoderStartInFlight.get() || decoder?.isAlive == true
+
+        fun beginDecoderStart(): Boolean = isDecoderStartInFlight.compareAndSet(false, true)
+
+        fun endDecoderStart() {
+            isDecoderStartInFlight.set(false)
+        }
     }
 
     private val connectionSupervisor = ConnectionSupervisor(
@@ -646,7 +663,14 @@ open class MainActivity : ComponentActivity() {
                         )
                         twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
                     }
-                    startDecoder(windowId, event, liveConnection, pipelineScope)
+                    startDecoderForStream(
+                        windowId = windowId,
+                        streamId = event.streamId,
+                        width = event.width,
+                        height = event.height,
+                        liveConnection = liveConnection,
+                        pipelineScope = pipelineScope,
+                    )
                 }
                 is StreamLifecycleEvent.Refused -> {
                     Log.e(TAG, "stream refused: ${event.errorCode} - ${event.message}")
@@ -681,26 +705,47 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun startDecoder(
+    /**
+     * Creates and starts one decoder for an open stream. Used both when the stream first
+     * opens and when a new output surface arrives after the previous codec was released.
+     * [MediaCodecDecoder.start] blocks in the sink until a surface is available, so the
+     * caller must have published the surface first.
+     */
+    private suspend fun startDecoderForStream(
         windowId: ULong,
-        opened: StreamLifecycleEvent.Opened,
+        streamId: Int,
+        width: Int,
+        height: Int,
         liveConnection: MultiStreamControlConnection,
         pipelineScope: CoroutineScope,
     ) {
         val runtime = runtimes[windowId] ?: return
-
-        val frames: Flow<EncodedFrame> = multiplexer.flowFor(opened.streamId)
-        liveConnection.requestKeyframe(opened.streamId)
+        if (!runtime.beginDecoderStart()) return
 
         val decoder = MediaCodecDecoder(
             frameSink = runtime.sink,
-            onKeyframeRequested = { runCatching { liveConnection.requestKeyframe(opened.streamId) } },
-            streamId = opened.streamId,
+            onKeyframeRequested = { runCatching { liveConnection.requestKeyframe(streamId) } },
+            streamId = streamId,
         )
-        runtime.decoder = decoder
-        Diagnostics.report(PipelineEvent.DecoderStarting(opened.streamId, opened.width, opened.height))
-        decoder.start(pipelineScope, frames, opened.width, opened.height)
-        Diagnostics.report(PipelineEvent.DecoderStarted(opened.streamId))
+        try {
+            val frames: Flow<EncodedFrame> = multiplexer.flowFor(streamId)
+            liveConnection.requestKeyframe(streamId)
+            runtime.decoder = decoder
+            Diagnostics.report(PipelineEvent.DecoderStarting(streamId, width, height))
+            decoder.start(pipelineScope, frames, width, height)
+            Diagnostics.report(PipelineEvent.DecoderStarted(streamId))
+        } finally {
+            runtime.endDecoderStart()
+        }
+
+        // The surface can be destroyed while the codec is being created; never leave a
+        // codec attached to a surface that is already gone.
+        if (runtime.decoder !== decoder || !runtime.hasOutputSurface) {
+            decoder.runCatching { stop() }
+            if (runtime.decoder === decoder) {
+                runtime.decoder = null
+            }
+        }
     }
 
     private fun requestCloseWindow(windowId: ULong) {
@@ -783,17 +828,55 @@ open class MainActivity : ComponentActivity() {
 
     private fun handleSurfaceCreated(windowId: ULong, surface: Surface) {
         val runtime = runtimes[windowId] ?: return
+        val streamId: Int? = runtime.streamId
+        val plan: SurfaceCreatedPlan = SurfaceTransitionPlanner.planForSurfaceCreated(
+            isStreamOpen = streamId != null,
+            isDecoderPresent = runtime.isDecoderPresent,
+        )
+        runtime.hasOutputSurface = true
+        // Publish before starting anything: the sink channel is conflated, so a decoder
+        // that reaches acquireSurface afterwards still receives this surface.
         runtime.sink.provideSurfaceFromXrSystem(surface)
-        runtime.decoder?.setOutputSurface(surface)
-        runtime.streamId?.let { streamId ->
-            activityScope.launch {
-                runCatching { connection?.requestKeyframe(streamId) }
+        when (plan) {
+            SurfaceCreatedPlan.PROVIDE_SURFACE_ONLY -> Unit
+            SurfaceCreatedPlan.RETARGET_LIVE_DECODER -> runtime.decoder?.setOutputSurface(surface)
+            SurfaceCreatedPlan.START_FRESH_DECODER -> streamId?.let { restartDecoder(windowId, runtime, it) }
+        }
+        if (plan.requestsKeyframe) {
+            streamId?.let { openStreamId ->
+                activityScope.launch {
+                    runCatching { connection?.requestKeyframe(openStreamId) }
+                }
             }
+        }
+    }
+
+    private fun restartDecoder(windowId: ULong, runtime: WindowRuntime, streamId: Int) {
+        val liveConnection = connection ?: return
+        runtime.pipelineScope.launch {
+            startDecoderForStream(
+                windowId = windowId,
+                streamId = streamId,
+                width = runtime.latestWidth,
+                height = runtime.latestHeight,
+                liveConnection = liveConnection,
+                pipelineScope = runtime.pipelineScope,
+            )
         }
     }
 
     private fun handleSurfaceDestroyed(windowId: ULong) {
         val runtime = runtimes[windowId] ?: return
+        runtime.hasOutputSurface = false
+        val plan = SurfaceTransitionPlanner.planForSurfaceDestroyed(isDecoderPresent = runtime.decoder != null)
+        if (plan.releasesDecoder) {
+            // A codec left attached to a destroyed surface dies within a few hundred
+            // milliseconds, so release it here instead of re-pointing it later. The stream,
+            // the multiplexer flow, the sink and the pipeline scope all stay alive.
+            val dyingDecoder: MediaCodecDecoder? = runtime.decoder
+            runtime.decoder = null
+            dyingDecoder?.runCatching { stop() }
+        }
         runtime.sink.releaseSurface()
     }
 

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MediaCodecDecoder(
     private val frameSink: FrameSink,
@@ -43,10 +44,21 @@ class MediaCodecDecoder(
     private var width: Int = 0
     @Volatile
     private var height: Int = 0
+    @Volatile
+    private var isCodecAlive: Boolean = false
+    private val hasReportedFailure: AtomicBoolean = AtomicBoolean(false)
+
+    /**
+     * True from a successful [start] until [stop] or a fatal codec failure. Callers use it
+     * to choose between re-pointing this decoder at a new surface and replacing it.
+     */
+    val isAlive: Boolean
+        get() = isCodecAlive
 
     fun start(scope: CoroutineScope, frameFlow: Flow<EncodedFrame>, expectedWidth: Int, expectedHeight: Int) {
         width = expectedWidth
         height = expectedHeight
+        hasReportedFailure.set(false)
         val surface = if (outputToSurface) frameSink.acquireSurface(expectedWidth, expectedHeight) else null
 
         val mediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, expectedWidth, expectedHeight)
@@ -94,6 +106,9 @@ class MediaCodecDecoder(
             override fun onOutputBufferAvailable(
                 mediaCodec: MediaCodec, outputBufferIndex: Int, bufferInformation: MediaCodec.BufferInfo
             ) {
+                // Callbacks arrive on the main looper, where an escaping exception kills the
+                // process, so every codec call below is guarded.
+                if (!isCodecAlive) return
                 val capturedPtsUs: Long = bufferInformation.presentationTimeUs
                 if (isFrameCountLogEnabled) {
                     Log.d(
@@ -101,16 +116,18 @@ class MediaCodecDecoder(
                         "stage=dec ptsUs=$capturedPtsUs wallMs=${System.currentTimeMillis()}"
                     )
                 }
-                if (surface != null) {
-                    mediaCodec.releaseOutputBuffer(outputBufferIndex, System.nanoTime())
-                } else {
-                    mediaCodec.releaseOutputBuffer(outputBufferIndex, false)
+                val wasReleased: Boolean = runCodecOperation("releaseOutputBuffer") {
+                    if (surface != null) {
+                        mediaCodec.releaseOutputBuffer(outputBufferIndex, System.nanoTime())
+                    } else {
+                        mediaCodec.releaseOutputBuffer(outputBufferIndex, false)
+                    }
                 }
-                // Approximate the frame's actual on-screen present time by hopping
-                // to the main looper and posting a Choreographer frame callback;
-                // it fires at the next vsync, which is when SurfaceFlinger
-                // typically latches our just-queued buffer. Wall ms at fire is a
-                // lower-bound estimate of when the frame hit the panel.
+                if (!wasReleased) return
+                // Approximate the on-screen present time by hopping to the main looper and
+                // posting a Choreographer frame callback; it fires at the next vsync, which
+                // is when SurfaceFlinger typically latches our just-queued buffer. Wall ms
+                // at fire is a lower-bound estimate of when the frame hit the panel.
                 if (isFrameCountLogEnabled) {
                     mainHandler.post {
                         Choreographer.getInstance().postFrameCallback {
@@ -125,9 +142,10 @@ class MediaCodecDecoder(
             }
             override fun onError(mediaCodec: MediaCodec, exception: MediaCodec.CodecException) {
                 Log.e("MediaCodecDecoder", "onError: ${exception.diagnosticInfo} errorCode=${exception.errorCode} isRecoverable=${exception.isRecoverable} isTransient=${exception.isTransient}")
+                isCodecAlive = false
                 // Async codec failure - the activity's synchronous try/catch around decoder.start()
                 // cannot observe this path, so we emit defense-in-depth here.
-                Diagnostics.report(PipelineEvent.DecoderFailed(sid = streamId, cause = exception))
+                reportFailureOnce(exception)
             }
             override fun onOutputFormatChanged(mediaCodec: MediaCodec, newFormat: MediaFormat) {
                 Log.d("MediaCodecDecoder", "onOutputFormatChanged: $newFormat")
@@ -136,6 +154,7 @@ class MediaCodecDecoder(
         newCodec.configure(mediaFormat, surface, null, 0)
         newCodec.start()
         codec = newCodec
+        isCodecAlive = true
 
         val stallMonitor = StallMonitor(
             stallThreshold = kotlin.time.Duration.parse("2s"),
@@ -158,14 +177,23 @@ class MediaCodecDecoder(
                     cachedParameterSets = parsedParameterSets
                 }
                 val bufferIndex: Int = inputBufferIndexChannel.receive()
-                val inputBuffer: ByteBuffer = newCodec.getInputBuffer(bufferIndex) ?: return@collect
+                if (!isCodecAlive) return@collect
+                var acquiredBuffer: ByteBuffer? = null
+                val wasAcquired: Boolean = runCodecOperation("getInputBuffer") {
+                    acquiredBuffer = newCodec.getInputBuffer(bufferIndex)
+                }
+                if (!wasAcquired) return@collect
+                val inputBuffer: ByteBuffer = acquiredBuffer ?: return@collect
                 inputBuffer.clear()
                 inputBuffer.put(encodedFrame.payload)
-                newCodec.queueInputBuffer(
-                    bufferIndex, 0, encodedFrame.payload.size,
-                    encodedFrame.presentationTimestampMicroseconds,
-                    if (encodedFrame.isIdrFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                )
+                val wasQueued: Boolean = runCodecOperation("queueInputBuffer") {
+                    newCodec.queueInputBuffer(
+                        bufferIndex, 0, encodedFrame.payload.size,
+                        encodedFrame.presentationTimestampMicroseconds,
+                        if (encodedFrame.isIdrFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    )
+                }
+                if (!wasQueued) return@collect
                 stallMonitor.recordFrameRendered()
             }
         }
@@ -173,25 +201,57 @@ class MediaCodecDecoder(
 
     fun setOutputSurface(newSurface: Surface) {
         if (!newSurface.isValid) return
+        if (!isCodecAlive) return
         codec?.let { liveCodec ->
             try {
                 liveCodec.setOutputSurface(newSurface)
             } catch (throwable: Throwable) {
-                Log.e("MediaCodecDecoder", "setOutputSurface failed on stream $streamId", throwable)
-                Diagnostics.report(PipelineEvent.DecoderFailed(sid = streamId, cause = throwable))
+                reportFatalCodecFailure("setOutputSurface", throwable)
             }
         }
     }
 
     fun stop() {
+        isCodecAlive = false
         decodeJob?.cancel()
+        decodeJob = null
         stallJob?.cancel()
-        codec?.let {
+        stallJob = null
+        val dyingCodec: MediaCodec? = codec
+        codec = null
+        dyingCodec?.let {
             runCatching { it.stop() }
             runCatching { it.release() }
         }
-        codec = null
         if (outputToSurface) frameSink.releaseSurface()
+    }
+
+    /**
+     * Runs one MediaCodec call, turning a dead-codec failure into a false result.
+     * MediaCodec.CodecException extends IllegalStateException, so it is caught first.
+     */
+    private fun runCodecOperation(operation: String, codecCall: () -> Unit): Boolean =
+        try {
+            codecCall()
+            true
+        } catch (exception: MediaCodec.CodecException) {
+            reportFatalCodecFailure(operation, exception)
+            false
+        } catch (exception: IllegalStateException) {
+            reportFatalCodecFailure(operation, exception)
+            false
+        }
+
+    private fun reportFatalCodecFailure(operation: String, throwable: Throwable) {
+        isCodecAlive = false
+        Log.e("MediaCodecDecoder", "codec failure during $operation on stream $streamId", throwable)
+        reportFailureOnce(throwable)
+    }
+
+    /** One DecoderFailed per decoder: a dead codec fails every pending buffer at once. */
+    private fun reportFailureOnce(throwable: Throwable) {
+        if (!hasReportedFailure.compareAndSet(false, true)) return
+        Diagnostics.report(PipelineEvent.DecoderFailed(sid = streamId, cause = throwable))
     }
 
     companion object {
