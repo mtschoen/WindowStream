@@ -11,7 +11,8 @@ Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true
 Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
 #pragma warning restore CA2000
 
-var services = CliServices.CreateDefault();
+// Construction is deferred so `--help` never touches the Windows-only services.
+ICliServices services = new LazyCliServices(() => CliServices.CreateDefault());
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArguments) =>
 {

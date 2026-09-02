@@ -73,6 +73,31 @@ dotnet restore
 dotnet build
 ```
 
+### Building on Linux
+
+Only a slice of the solution targets Linux. `WindowStreamServer`, `WindowStream.Server.Tests`, and `WindowStream.Integration.Tests` are Windows-only
+(WGC capture, D3D11, MAUI) and are skipped entirely on Linux - do not attempt to build or test them there. The cross-platform slice:
+
+```bash
+dotnet build src/WindowStream.Core
+dotnet build src/WindowStream.Cli -f net8.0
+dotnet test tests/WindowStream.Core.Tests
+```
+
+`Directory.Build.props` sets `EnableWindowsTargeting` on non-Windows hosts, so `net8.0-windows10.0.19041.0` targets restore without a per-run `-p:`
+override; build only the `net8.0` target framework of `WindowStream.Cli` (`-f net8.0`) since the Windows-flavored build still requires Windows APIs at
+run time even though it restores and compiles.
+
+The Android viewer needs `ANDROID_HOME` set to a local Android SDK install (`compileSdk 36`, matching `compileSdk`/`targetSdk` in
+`viewer/WindowStreamViewer/app/build.gradle.kts`) and a JDK 17 toolchain (the `sourceCompatibility`/`targetCompatibility`/`jvmTarget` the app module
+declares). Build and verify both flavors:
+
+```bash
+cd viewer/WindowStreamViewer
+./gradlew :app:compilePortableDebugKotlin :app:compileGxrDebugKotlin \
+  :app:testPortableDebugUnitTest :app:testGxrDebugUnitTest :app:koverVerify
+```
+
 ## Test (100% line + branch coverage gate)
 
 ```bash
