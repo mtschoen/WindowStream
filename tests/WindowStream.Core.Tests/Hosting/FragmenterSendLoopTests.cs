@@ -122,7 +122,7 @@ public sealed class FragmenterSendLoopTests
 
         var failure = Assert.IsType<PipelineEvent.UdpSendFailed>(Assert.Single(reportedEvents));
         Assert.Equal(7, failure.StreamId);
-        Assert.Equal(10054, failure.SocketErrorCode);
+        Assert.Equal(new SocketException((int)SocketError.ConnectionReset).ErrorCode, failure.SocketErrorCode);
         Assert.Equal(Severity.Warning, failure.Severity);
         Assert.NotEmpty(failure.Message);
     }
