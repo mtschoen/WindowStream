@@ -4,8 +4,10 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -194,8 +196,10 @@ class ControlClientTest {
     fun `emits HEARTBEAT_TIMEOUT and closes when heartbeat scheduler fires timeout`() = runBlocking {
         val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val port: Int = serverSocket.localPort
+        var clientSocketRef: Socket? = null
         val serverJob: Job = launch(Dispatchers.IO) {
             val clientConnection: Socket = serverSocket.accept()
+            clientSocketRef = clientConnection
             clientConnection.use { socket ->
                 val input = socket.getInputStream()
                 val output = socket.getOutputStream()
@@ -230,17 +234,19 @@ class ControlClientTest {
         val connection = client.connect(scope)
         // Wait for SERVER_HELLO
         withTimeout(2.seconds) { connection.incoming.first { it is ControlMessage.ServerHello } }
+        val errorDeferred = scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
+        }
         // Advance fake time past timeout threshold so scheduler fires timeout on next tick
         timeValue = 400L
         // Await HEARTBEAT_TIMEOUT error message from incoming
-        val errorMessage: ControlMessage = withTimeout(5.seconds) {
-            connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
-        }
+        val errorMessage: ControlMessage = withTimeout(5.seconds) { errorDeferred.await() }
         assertTrue(errorMessage is ControlMessage.ErrorMessage)
         assertEquals("HEARTBEAT_TIMEOUT", (errorMessage as ControlMessage.ErrorMessage).code)
         connection.close()
-        serverJob.cancelAndJoin()
+        clientSocketRef?.close()
         serverSocket.close()
+        serverJob.cancelAndJoin()
     }
 
     @Test
@@ -285,11 +291,12 @@ class ControlClientTest {
         // Wait for SERVER_HELLO
         withTimeout(2.seconds) { connection.incoming.first() }
         // Advance time past the send interval to trigger heartbeat on next scheduler tick
-        timeValue = 200L
-        serverJob.join()
+        timeValue = 500L
+        withTimeout(5.seconds) { serverJob.join() }
         connection.close()
         serverSocket.close()
         assertTrue(receivedFrames.isNotEmpty())
         assertTrue(receivedFrames[0].contains("HEARTBEAT"))
     }
 }
+

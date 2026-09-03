@@ -547,8 +547,8 @@ sealed record UdpPacketCapture(
     int Sequence,
     long PtsUs,
     bool IsIdr,
-    byte FragmentIndex,
-    byte FragmentTotal,
+    ushort FragmentIndex,
+    ushort FragmentTotal,
     byte[] Payload);
 
 #endif

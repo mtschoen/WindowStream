@@ -16,8 +16,8 @@ public sealed class NalFragmenterTests
             isIdrFrame: false,
             nalUnit: nalUnit));
         Assert.Single(packets);
-        Assert.Equal((byte)0, packets[0].Header.FragmentIndex);
-        Assert.Equal((byte)1, packets[0].Header.FragmentTotal);
+        Assert.Equal(0, (int)packets[0].Header.FragmentIndex);
+        Assert.Equal(1, (int)packets[0].Header.FragmentTotal);
         Assert.True(packets[0].Header.IsLastFragment);
         Assert.False(packets[0].Header.IsIdrFrame);
         Assert.Equal(nalUnit, packets[0].Payload.ToArray());
@@ -51,8 +51,8 @@ public sealed class NalFragmenterTests
         Assert.Equal(3, packets.Count);
         for (var index = 0; index < packets.Count; index++)
         {
-            Assert.Equal((byte)index, packets[index].Header.FragmentIndex);
-            Assert.Equal((byte)3, packets[index].Header.FragmentTotal);
+            Assert.Equal(index, (int)packets[index].Header.FragmentIndex);
+            Assert.Equal(3, (int)packets[index].Header.FragmentTotal);
         }
     }
 
@@ -98,8 +98,8 @@ public sealed class NalFragmenterTests
     [Fact]
     public void TooManyFragmentsThrows()
     {
-        // 256 fragments is the byte-size limit on fragmentTotal; exactly 256 should pass, 257 should fail.
-        var nalUnit = new byte[PacketHeader.MaximumPayloadByteLength * 256 + 1];
+        // ushort.MaxValue fragments is the wire limit on fragmentTotal; one more must be refused.
+        var nalUnit = new byte[PacketHeader.MaximumPayloadByteLength * ushort.MaxValue + 1];
         Assert.Throws<ArgumentException>(
             () =>
             {
@@ -116,5 +116,34 @@ public sealed class NalFragmenterTests
         Assert.Equal((uint)42, packets[0].Header.StreamId);
         Assert.Equal((uint)99, packets[0].Header.Sequence);
         Assert.Equal((ulong)1234, packets[0].Header.PresentationTimestampMicroseconds);
+    }
+
+    [Fact]
+    public void LargeNalFragmentsPastTheOldByteLimitAndReassemblesByteExact()
+    {
+        var nalUnit = new byte[400_000];
+        for (var index = 0; index < nalUnit.Length; index++)
+        {
+            nalUnit[index] = (byte)(index % 251);
+        }
+
+        List<FragmentedPacket> packets = new(NalFragmenter.Fragment(
+            streamId: 3, sequence: 17, presentationTimestampMicroseconds: 9000,
+            isIdrFrame: true, nalUnit: nalUnit));
+
+        Assert.Equal(334, packets.Count);
+        Assert.Equal(334, (int)packets[0].Header.FragmentTotal);
+        Assert.Equal(333, (int)packets[^1].Header.FragmentIndex);
+
+        FakeClock clock = new();
+        NalReassembler reassembler = new(clock, TimeSpan.FromSeconds(1));
+        ReassembledNalUnit? reassembled = null;
+        foreach (var packet in packets)
+        {
+            reassembled = reassembler.Offer(packet.Header, packet.Payload.ToArray()) ?? reassembled;
+        }
+
+        Assert.NotNull(reassembled);
+        Assert.Equal(nalUnit, reassembled.Value.NalUnit);
     }
 }

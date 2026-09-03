@@ -15,10 +15,10 @@ public static class NalFragmenter
             throw new ArgumentException("nalUnit must not be empty", nameof(nalUnit));
         }
         var fragmentTotal = (nalUnit.Length + PacketHeader.MaximumPayloadByteLength - 1) / PacketHeader.MaximumPayloadByteLength;
-        if (fragmentTotal > 256)
+        if (fragmentTotal > ushort.MaxValue)
         {
             throw new ArgumentException(
-                $"nalUnit too large: {nalUnit.Length} bytes would require {fragmentTotal} fragments (maximum 256)",
+                $"nalUnit too large: {nalUnit.Length} bytes would require {fragmentTotal} fragments (maximum {ushort.MaxValue})",
                 nameof(nalUnit));
         }
         return EnumerateFragments(streamId, sequence, presentationTimestampMicroseconds, isIdrFrame, nalUnit, fragmentTotal);

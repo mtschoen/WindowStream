@@ -352,6 +352,23 @@ public abstract record PipelineEvent
         }
     }
 
+    // A frame the fragmenter refused. Reported per dropped frame rather than latched: the
+    // send loop keeps running, so the next frame is expected to go out normally.
+    public sealed record FrameDropped : PipelineEvent
+    {
+        public int ByteLength { get; init; }
+        public required string Reason { get; init; }
+
+        [SetsRequiredMembers]
+        public FrameDropped(int StreamId, int ByteLength, string Reason)
+        {
+            this.StreamId = StreamId;
+            this.ByteLength = ByteLength;
+            this.Reason = Reason;
+            Severity = Severity.Warning;
+        }
+    }
+
     // A send loop that ends while the coordinator is still running has taken every stream
     // with it, so it is an Error even when the completion itself looks clean.
     public sealed record SendLoopEnded : PipelineEvent

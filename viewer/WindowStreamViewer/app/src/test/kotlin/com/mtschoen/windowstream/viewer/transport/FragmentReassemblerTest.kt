@@ -20,10 +20,15 @@ class FragmentReassemblerTest {
         writeInt(buffer, 8, sequence.toInt())
         writeLong(buffer, 12, presentationTimestampMicroseconds)
         buffer[20] = flags.toByte()
-        buffer[21] = fragmentIndex.toByte()
-        buffer[22] = fragmentTotal.toByte()
-        System.arraycopy(payload, 0, buffer, 24, payload.size)
+        writeUnsignedShort(buffer, 22, fragmentIndex)
+        writeUnsignedShort(buffer, 24, fragmentTotal)
+        System.arraycopy(payload, 0, buffer, PacketHeader.HEADER_BYTE_LENGTH, payload.size)
         return buffer
+    }
+
+    private fun writeUnsignedShort(buffer: ByteArray, offset: Int, value: Int) {
+        buffer[offset] = ((value ushr 8) and 0xFF).toByte()
+        buffer[offset + 1] = (value and 0xFF).toByte()
     }
 
     private fun writeInt(buffer: ByteArray, offset: Int, value: Int) {
@@ -149,6 +154,29 @@ class FragmentReassemblerTest {
     }
 
     @Test
+    fun `three hundred fragments reassemble byte exact`() {
+        var now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val fragmentTotal = 300
+        var completed: EncodedFrame? = null
+        for (fragmentIndex in 0 until fragmentTotal) {
+            val isLast: Boolean = fragmentIndex == fragmentTotal - 1
+            val flags: Int = if (isLast) PacketHeader.FLAG_LAST_FRAGMENT else 0
+            val packet: ByteArray = makePacket(
+                streamId = 4, sequence = 77, presentationTimestampMicroseconds = 1234,
+                flags = flags, fragmentIndex = fragmentIndex, fragmentTotal = fragmentTotal,
+                payload = byteArrayOf((fragmentIndex % 251).toByte())
+            )
+            val result: EncodedFrame? = reassembler.offer(PacketHeader.parse(packet, packet.size))
+            if (result != null) completed = result
+        }
+        val expected: List<Byte> = (0 until fragmentTotal).map { (it % 251).toByte() }
+        assertEquals(expected, completed?.payload?.toList())
+        assertEquals(4, completed?.streamId)
+        assertEquals(77L, completed?.sequence)
+    }
+
+    @Test
     fun `evictTimedOut returns empty list when nothing has timed out`() {
         var now = 0L
         val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
@@ -162,4 +190,59 @@ class FragmentReassemblerTest {
         val evicted: List<Long> = reassembler.evictTimedOut()
         assertEquals(emptyList<Long>(), evicted)
     }
+
+    @Test
+    fun `exceeding maxPartialFrames evicts oldest incomplete sequence`() {
+        var now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500, maxPartialFrames = 2) { now }
+        val packetSeq1Part0 = makePacket(1, 101, 0, 0, 0, 2, byteArrayOf(1))
+        val packetSeq2Part0 = makePacket(1, 102, 0, 0, 0, 2, byteArrayOf(2))
+        val packetSeq3Part0 = makePacket(1, 103, 0, 0, 0, 2, byteArrayOf(3))
+        val packetSeq1Part1 = makePacket(1, 101, 0, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(11))
+        val packetSeq2Part1 = makePacket(1, 102, 0, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(12))
+        val packetSeq3Part1 = makePacket(1, 103, 0, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(13))
+
+        // Offer first fragment of 3 different sequences with maxPartialFrames = 2
+        assertNull(reassembler.offer(PacketHeader.parse(packetSeq1Part0, packetSeq1Part0.size)))
+        assertNull(reassembler.offer(PacketHeader.parse(packetSeq2Part0, packetSeq2Part0.size)))
+        // Offering seq 3 should evict seq 1 (the oldest)
+        assertNull(reassembler.offer(PacketHeader.parse(packetSeq3Part0, packetSeq3Part0.size)))
+
+        // Completing seq 2 and seq 3 should succeed
+        val frame2 = reassembler.offer(PacketHeader.parse(packetSeq2Part1, packetSeq2Part1.size))
+        val frame3 = reassembler.offer(PacketHeader.parse(packetSeq3Part1, packetSeq3Part1.size))
+        assertEquals(listOf<Byte>(2, 12), frame2?.payload?.toList())
+        assertEquals(listOf<Byte>(3, 13), frame3?.payload?.toList())
+
+        // Sending fragment 1 for seq 1 cannot complete it because fragment 0 was evicted earlier
+        assertNull(reassembler.offer(PacketHeader.parse(packetSeq1Part1, packetSeq1Part1.size)))
+    }
+
+
+    @Test
+    fun `conflicting fragmentTotal for existing partial sequence is rejected`() {
+        var now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val firstPacket = makePacket(1, 55, 0, 0, 0, 3, byteArrayOf(1))
+        val conflictingPacket = makePacket(1, 55, 0, 0, 1, 4, byteArrayOf(2))
+        val secondPacket = makePacket(1, 55, 0, 0, 1, 3, byteArrayOf(2))
+        val thirdPacket = makePacket(1, 55, 0, PacketHeader.FLAG_LAST_FRAGMENT, 2, 3, byteArrayOf(3))
+
+        assertNull(reassembler.offer(PacketHeader.parse(firstPacket, firstPacket.size)))
+        // Conflicting total 4 != 3 is rejected and returns null
+        assertNull(reassembler.offer(PacketHeader.parse(conflictingPacket, conflictingPacket.size)))
+        assertNull(reassembler.offer(PacketHeader.parse(secondPacket, secondPacket.size)))
+        val frame = reassembler.offer(PacketHeader.parse(thirdPacket, thirdPacket.size))
+        assertEquals(listOf<Byte>(1, 2, 3), frame?.payload?.toList())
+    }
+
+    @Test
+    fun `sparse fragment storage handles single fragment with large fragmentTotal without memory explosion`() {
+        var now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val packet = makePacket(1, 999, 0, 0, 0, 65535, byteArrayOf(42))
+        assertNull(reassembler.offer(PacketHeader.parse(packet, packet.size)))
+    }
 }
+
+

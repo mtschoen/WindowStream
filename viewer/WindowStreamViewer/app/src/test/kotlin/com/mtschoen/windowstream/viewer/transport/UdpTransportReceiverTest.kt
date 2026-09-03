@@ -31,9 +31,10 @@ class UdpTransportReceiverTest {
             (sequence shr 24).toByte(), (sequence shr 16).toByte(), (sequence shr 8).toByte(), sequence.toByte(),
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             flags,
-            0x00,
-            0x01,
-            0x00
+            0x00,        // reserved
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x01,  // fragmentTotal = 1
+            0x00, 0x00   // reserved
         )
         return header + payload
     }
@@ -75,9 +76,10 @@ class UdpTransportReceiverTest {
             0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x03,
-            0x00,
-            0x01,
-            0x00,
+            0x00,        // reserved
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x01,  // fragmentTotal = 1
+            0x00, 0x00,  // reserved
             0xDE.toByte(), 0xAD.toByte()
         )
 
@@ -159,9 +161,10 @@ class UdpTransportReceiverTest {
             0x00, 0x00, 0x00, 0x05, // sequence = 5
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,                   // flags = 0 (no IDR, not last)
-            0x00,                   // fragmentIndex = 0
-            0x02,                   // fragmentTotal = 2
-            0x00,
+            0x00,                   // reserved
+            0x00, 0x00,             // fragmentIndex = 0
+            0x00, 0x02,             // fragmentTotal = 2
+            0x00, 0x00,             // reserved
             0xAA.toByte()
         )
         val fragmentTwo = byteArrayOf(
@@ -170,9 +173,10 @@ class UdpTransportReceiverTest {
             0x00, 0x00, 0x00, 0x05, // sequence = 5
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x02,                   // flags = FLAG_LAST_FRAGMENT
-            0x01,                   // fragmentIndex = 1
-            0x02,                   // fragmentTotal = 2
-            0x00,
+            0x00,                   // reserved
+            0x00, 0x01,             // fragmentIndex = 1
+            0x00, 0x02,             // fragmentTotal = 2
+            0x00, 0x00,             // reserved
             0xBB.toByte()
         )
 

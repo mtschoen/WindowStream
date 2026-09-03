@@ -232,11 +232,16 @@ class FakeWindowStreamServer(
         writeInt(buffer, 8, sequence.toInt())
         writeLong(buffer, 12, sequence * (1_000_000L / framesPerSecond))
         buffer[20] = flags.toByte()
-        buffer[21] = fragmentIndex.toByte()
-        buffer[22] = fragmentTotal.toByte()
-        // byte 23 is reserved — left as zero
+        // byte 21 and bytes 26 to 27 are reserved - left as zero
+        writeUnsignedShort(buffer, 22, fragmentIndex)
+        writeUnsignedShort(buffer, 24, fragmentTotal)
         System.arraycopy(payload, 0, buffer, PacketHeader.HEADER_BYTE_LENGTH, payload.size)
         return buffer
+    }
+
+    private fun writeUnsignedShort(buffer: ByteArray, offset: Int, value: Int) {
+        buffer[offset] = ((value ushr 8) and 0xFF).toByte()
+        buffer[offset + 1] = (value and 0xFF).toByte()
     }
 
     private fun writeInt(buffer: ByteArray, offset: Int, value: Int) {

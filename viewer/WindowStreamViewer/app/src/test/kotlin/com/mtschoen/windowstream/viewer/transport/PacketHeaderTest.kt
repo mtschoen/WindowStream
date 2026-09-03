@@ -14,9 +14,10 @@ class PacketHeaderTest {
             0x00, 0x00, 0x01, 0x2C,                          // sequence = 300
             0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x42, 0x40,  // pts = 1_000_000 microseconds
             0x03,                                            // flags = IDR(1) | LAST_FRAGMENT(2)
-            0x02,                                            // fragmentIndex = 2
-            0x05,                                            // fragmentTotal = 5
             0x00,                                            // reserved
+            0x00, 0x02,                                      // fragmentIndex = 2
+            0x00, 0x05,                                      // fragmentTotal = 5
+            0x00, 0x00,                                      // reserved
             0xAA.toByte(), 0xBB.toByte()                     // two payload bytes
         )
         val parsed: PacketHeader = PacketHeader.parse(packet, packet.size)
@@ -33,8 +34,30 @@ class PacketHeaderTest {
     }
 
     @Test
+    fun `parse reads a fragment total above a byte`() {
+        val packet: ByteArray = byteArrayOf(
+            0x57, 0x53, 0x54, 0x52,                          // magic 'WSTR'
+            0x00, 0x00, 0x00, 0x07,                          // streamId = 7
+            0x00, 0x00, 0x01, 0x2C,                          // sequence = 300
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x42, 0x40,  // pts = 1_000_000 microseconds
+            0x02,                                            // flags = LAST_FRAGMENT
+            0x00,                                            // reserved
+            0x01, 0x2B,                                      // fragmentIndex = 299
+            0x01, 0x2C,                                      // fragmentTotal = 300
+            0x00, 0x00,                                      // reserved
+            0xAA.toByte()                                    // one payload byte
+        )
+        val parsed: PacketHeader = PacketHeader.parse(packet, packet.size)
+        assertEquals(299, parsed.fragmentIndex)
+        assertEquals(300, parsed.fragmentTotal)
+        assertTrue(parsed.isLastFragment)
+        assertEquals(1, parsed.payloadLength)
+        assertEquals(0xAA.toByte(), parsed.payloadAt(0))
+    }
+
+    @Test
     fun `parse rejects bad magic`() {
-        val packet = ByteArray(24) { 0 }
+        val packet = ByteArray(PacketHeader.HEADER_BYTE_LENGTH) { 0 }
         assertThrows<MalformedPacketException> {
             PacketHeader.parse(packet, packet.size)
         }
@@ -42,7 +65,7 @@ class PacketHeaderTest {
 
     @Test
     fun `parse rejects packets shorter than header`() {
-        val packet = ByteArray(23) { 0 }
+        val packet = ByteArray(PacketHeader.HEADER_BYTE_LENGTH - 1) { 0 }
         assertThrows<MalformedPacketException> {
             PacketHeader.parse(packet, packet.size)
         }
@@ -56,9 +79,10 @@ class PacketHeaderTest {
             0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,
-            0x05.toByte(),
-            0x05.toByte(),
-            0x00
+            0x00,
+            0x00, 0x05,  // fragmentIndex = 5
+            0x00, 0x05,  // fragmentTotal = 5
+            0x00, 0x00
         )
         assertThrows<MalformedPacketException> {
             PacketHeader.parse(packet, packet.size)
@@ -74,8 +98,9 @@ class PacketHeaderTest {
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,
             0x00,
-            0x00, // fragmentTotal = 0
-            0x00
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x00,  // fragmentTotal = 0
+            0x00, 0x00
         )
         assertThrows<MalformedPacketException> {
             PacketHeader.parse(packet, packet.size)
@@ -86,8 +111,8 @@ class PacketHeaderTest {
     fun `parse rejects payload exceeding maximum`() {
         val oversizedBuffer = ByteArray(PacketHeader.HEADER_BYTE_LENGTH + PacketHeader.MAXIMUM_PAYLOAD_BYTE_LENGTH + 1)
         oversizedBuffer[0] = 0x57; oversizedBuffer[1] = 0x53; oversizedBuffer[2] = 0x54; oversizedBuffer[3] = 0x52
-        oversizedBuffer[21] = 0x00 // fragmentIndex = 0
-        oversizedBuffer[22] = 0x01 // fragmentTotal = 1
+        oversizedBuffer[23] = 0x00 // fragmentIndex = 0
+        oversizedBuffer[25] = 0x01 // fragmentTotal = 1
         assertThrows<MalformedPacketException> {
             PacketHeader.parse(oversizedBuffer, oversizedBuffer.size)
         }
@@ -102,8 +127,9 @@ class PacketHeaderTest {
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,
             0x00,
-            0x01,
-            0x00,
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x01,  // fragmentTotal = 1
+            0x00, 0x00,
             0xCC.toByte() // one payload byte
         )
         val parsed: PacketHeader = PacketHeader.parse(packet, packet.size)

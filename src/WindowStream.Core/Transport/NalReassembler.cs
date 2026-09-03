@@ -83,12 +83,12 @@ public sealed class NalReassembler
 
     sealed class FragmentBuffer
     {
-        readonly byte[]?[] _fragments;
-        int _receivedCount;
+        readonly Dictionary<int, byte[]> _fragments = new();
+        readonly int _fragmentTotal;
 
         public FragmentBuffer(int fragmentTotal, bool isIdrFrame, ulong presentationTimestampMicroseconds, DateTimeOffset firstSeenAt)
         {
-            _fragments = new byte[fragmentTotal][];
+            _fragmentTotal = fragmentTotal;
             IsIdrFrame = isIdrFrame;
             PresentationTimestampMicroseconds = presentationTimestampMicroseconds;
             FirstSeenAt = firstSeenAt;
@@ -97,40 +97,31 @@ public sealed class NalReassembler
         public bool IsIdrFrame { get; }
         public ulong PresentationTimestampMicroseconds { get; }
         public DateTimeOffset FirstSeenAt { get; }
-        public bool IsComplete => _receivedCount == _fragments.Length;
+        public bool IsComplete => _fragments.Count == _fragmentTotal;
 
         public bool AddFragment(int index, byte[] payload)
         {
-            if (_fragments[index] is not null)
-            {
-                return false;
-            }
-            _fragments[index] = payload;
-            _receivedCount++;
-            return true;
+            return _fragments.TryAdd(index, payload);
         }
 
         public byte[] Concatenate()
         {
             var totalLength = 0;
-            foreach (var fragment in _fragments)
+            for (var i = 0; i < _fragmentTotal; i++)
             {
-                totalLength += RequireFragment(fragment).Length;
+                totalLength += _fragments[i].Length;
             }
 
             var result = new byte[totalLength];
             var cursor = 0;
-            foreach (var fragment in _fragments)
+            for (var i = 0; i < _fragmentTotal; i++)
             {
-                var nonNullFragment = RequireFragment(fragment);
-                Array.Copy(nonNullFragment, 0, result, cursor, nonNullFragment.Length);
-                cursor += nonNullFragment.Length;
+                var fragment = _fragments[i];
+                Array.Copy(fragment, 0, result, cursor, fragment.Length);
+                cursor += fragment.Length;
             }
             return result;
         }
-
-        [ExcludeFromCodeCoverage(Justification = "Defensive guard: Concatenate's sole caller (Offer) only invokes it after IsComplete is verified true, so every slot is always set.")]
-        static byte[] RequireFragment(byte[]? fragment) =>
-            fragment ?? throw new InvalidOperationException("Concatenate called with an unset fragment slot; call only once IsComplete is true.");
     }
 }
+

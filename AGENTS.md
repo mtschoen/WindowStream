@@ -56,6 +56,11 @@ symbols are exported.
 - **NV12 pool BindFlags.** For NVENC encoding, the pool textures must carry `D3D11_BIND_RENDER_TARGET` (and `D3D11_BIND_SHADER_RESOURCE` so the same
   texture also serves as the video-processor input view). `FFmpegNvencEncoder.OpenCodecAndAssignOptions` sets this explicitly — the default D3D11VA
   `BindFlags` (decoder + shader resource) cause `E_INVALIDARG` on `av_hwframe_ctx_init` because NVENC rejects decode-only bind flags.
+- **The wire packet header is 28 bytes, and both fragment counters are 16-bit.** Layout, all big-endian: `[0,4)` magic `WSTR`, `[4,8)` streamId,
+  `[8,12)` sequence, `[12,20)` presentation timestamp in microseconds, `[20]` flags, `[21]` reserved zero, `[22,24)` fragmentIndex, `[24,26)`
+  fragmentTotal, `[26,28)` reserved zero. With a 1200-byte payload cap that carries a NAL unit up to `65535 * 1200` bytes, roughly 78 MB. Byte-wide
+  counters capped one NAL unit at 307,200 bytes, which an ordinary text-heavy 2208x1200 keyframe exceeds (issue #46). `PacketHeader.cs` and the
+  viewer's `PacketHeader.kt` mirror this layout; a change to either is a wire break that has to land on both sides at once.
 - **A UDP send can fail on Windows even though UDP is connectionless.** When a datagram draws an ICMP port-unreachable reply, Windows latches the
   error onto the sending socket and throws `SocketException` WSAECONNRESET (10054) on that socket's NEXT send. The Galaxy XR viewer produces exactly
   that reply whenever its app leaves the TOP process state (minimize, off-head), so a routine minimize used to end the fragmenter loop and black out
@@ -364,7 +369,8 @@ the file. The diagnostic boundary is *stage transitions and errors*, not per-fra
 **Transport events:** `UdpSendFailed` (Warning) carries the stream id, the socket error code, and the message for a datagram the server could not
 send. It is rate-limited to one report per failure burst: the first failure is reported, and further failures stay suppressed until a send succeeds,
 because a viewer that has stopped listening fails every send. `SendLoopEnded` (Error) fires if the shedder or fragmenter loop ends while the
-coordinator is still running; that is always a bug, since a black screen is the only other symptom.
+coordinator is still running; that is always a bug, since a black screen is the only other symptom. `FrameDropped` (Warning) carries the stream id,
+the frame's byte length, and the reason the fragmenter refused it; the send loop drops that one frame and carries on with the next.
 
 ### Source stall detection
 

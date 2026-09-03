@@ -11,7 +11,9 @@ namespace WindowStream.Core.Hosting;
 /// Drains shed chunks, fragments each into wire packets, and sends them to the active
 /// viewer. A send failure never ends the loop: Windows raises WSAECONNRESET on a UDP
 /// socket whose earlier datagram drew an ICMP port-unreachable reply, and letting that
-/// escape blacked out every stream for the lifetime of the process (issue #41).
+/// escape blacked out every stream for the lifetime of the process (issue #41). A chunk
+/// the fragmenter refuses is dropped and reported the same way, for the same reason
+/// (issue #46). Cancellation is the only exit path.
 /// </summary>
 public sealed class FragmenterSendLoop
 {
@@ -53,21 +55,44 @@ public sealed class FragmenterSendLoop
                 }
 
                 var currentSequence = Interlocked.Increment(ref _sequence) - 1;
-                foreach (var packet in NalFragmenter.Fragment(
-                    streamId: chunk.StreamId,
-                    sequence: currentSequence,
-                    presentationTimestampMicroseconds: (long)chunk.Frame.PresentationTimestampMicroseconds,
-                    isIdrFrame: chunk.Frame.IsKeyframe,
-                    nalUnit: chunk.Frame.Payload))
-                {
-                    await SendOnePacketAsync(chunk.StreamId, packet, destination, cancellationToken)
-                        .ConfigureAwait(false);
-                }
+                await SendOneChunkAsync(chunk, currentSequence, destination, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
         {
             // Normal shutdown - cancellation is the only exit path for this loop.
+        }
+    }
+
+    async Task SendOneChunkAsync(
+        TaggedChunk chunk,
+        int sequence,
+        IPEndPoint destination,
+        CancellationToken cancellationToken)
+    {
+        var nalUnit = chunk.Frame.Payload;
+        IEnumerable<FragmentedPacket> packets;
+        try
+        {
+            packets = NalFragmenter.Fragment(
+                streamId: chunk.StreamId,
+                sequence: sequence,
+                presentationTimestampMicroseconds: (long)chunk.Frame.PresentationTimestampMicroseconds,
+                isIdrFrame: chunk.Frame.IsKeyframe,
+                nalUnit: nalUnit);
+        }
+        catch (ArgumentException argumentException)
+        {
+            _diagnostics.Report(
+                new PipelineEvent.FrameDropped(chunk.StreamId, nalUnit.Length, argumentException.Message));
+            return;
+        }
+
+        foreach (var packet in packets)
+        {
+            await SendOnePacketAsync(chunk.StreamId, packet, destination, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

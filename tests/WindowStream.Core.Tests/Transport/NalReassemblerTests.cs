@@ -157,4 +157,26 @@ public sealed class NalReassemblerTests
         Assert.Throws<ArgumentNullException>(
             () => new NalReassembler(null!, TimeSpan.FromMilliseconds(500)));
     }
+
+    [Fact]
+    public void ThreeHundredFragmentsReassembleCorrectly()
+    {
+        FakeClock clock = new();
+        NalReassembler reassembler = new(clock, TimeSpan.FromMilliseconds(500));
+        var fragmentTotal = 300;
+        ReassembledNalUnit? result = null;
+        for (var i = 0; i < fragmentTotal; i++)
+        {
+            var flags = i == fragmentTotal - 1 ? PacketFlags.LastFragment : PacketFlags.None;
+            PacketHeader header = new(1, 100, 5000, flags, i, fragmentTotal);
+            result = reassembler.Offer(header, new byte[] { (byte)(i % 251) });
+        }
+        Assert.NotNull(result);
+        Assert.Equal(fragmentTotal, result.Value.NalUnit.Length);
+        for (var i = 0; i < fragmentTotal; i++)
+        {
+            Assert.Equal((byte)(i % 251), result.Value.NalUnit[i]);
+        }
+    }
 }
+

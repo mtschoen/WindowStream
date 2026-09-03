@@ -14,8 +14,8 @@ public sealed class PacketHeaderTests
             Sequence: 0x10203040,
             PresentationTimestampMicroseconds: 0x1122334455667788,
             Flags: PacketFlags.IdrFrame | PacketFlags.LastFragment,
-            FragmentIndex: 2,
-            FragmentTotal: 3);
+            FragmentIndex: 0x0102,
+            FragmentTotal: 0x0103);
         header.WriteTo(buffer);
 
         // magic 'WSTR' = 0x57535452
@@ -40,9 +40,32 @@ public sealed class PacketHeaderTests
         Assert.Equal(0x77, buffer[18]);
         Assert.Equal(0x88, buffer[19]);
         Assert.Equal(0x03, buffer[20]);  // flags: IDR | LAST
-        Assert.Equal(0x02, buffer[21]);  // fragmentIndex
-        Assert.Equal(0x03, buffer[22]);  // fragmentTotal
-        Assert.Equal(0x00, buffer[23]);  // reserved
+        Assert.Equal(0x00, buffer[21]);  // reserved
+        Assert.Equal(0x01, buffer[22]);  // fragmentIndex high byte
+        Assert.Equal(0x02, buffer[23]);  // fragmentIndex low byte
+        Assert.Equal(0x01, buffer[24]);  // fragmentTotal high byte
+        Assert.Equal(0x03, buffer[25]);  // fragmentTotal low byte
+        Assert.Equal(0x00, buffer[26]);  // reserved
+        Assert.Equal(0x00, buffer[27]);  // reserved
+    }
+
+    [Fact]
+    public void WriteAndParseRoundTripFragmentCountsAboveAByte()
+    {
+        var buffer = new byte[PacketHeader.HeaderByteLength];
+        PacketHeader original = new(
+            StreamId: 11,
+            Sequence: 22,
+            PresentationTimestampMicroseconds: 33_000,
+            Flags: PacketFlags.LastFragment,
+            FragmentIndex: 299,
+            FragmentTotal: 300);
+        original.WriteTo(buffer);
+
+        var parsed = PacketHeader.Parse(buffer);
+        Assert.Equal(original, parsed);
+        Assert.Equal(299, (int)parsed.FragmentIndex);
+        Assert.Equal(300, (int)parsed.FragmentTotal);
     }
 
     [Fact]
@@ -90,7 +113,7 @@ public sealed class PacketHeaderTests
     {
         var buffer = new byte[PacketHeader.HeaderByteLength];
         buffer[0] = 0x00; buffer[1] = 0x00; buffer[2] = 0x00; buffer[3] = 0x00;
-        buffer[22] = 0x01;  // fragmentTotal must be > 0 to reach the magic check first? it's ok — magic comes first.
+        buffer[25] = 0x01;  // fragmentTotal low byte; magic is checked first either way.
         Assert.Throws<MalformedPacketException>(() => PacketHeader.Parse(buffer));
     }
 
@@ -99,7 +122,7 @@ public sealed class PacketHeaderTests
     {
         var buffer = new byte[PacketHeader.HeaderByteLength];
         new PacketHeader(1, 1, 1, PacketFlags.None, FragmentIndex: 0, FragmentTotal: 1).WriteTo(buffer);
-        buffer[22] = 0x00;
+        buffer[25] = 0x00;
         Assert.Throws<MalformedPacketException>(() => PacketHeader.Parse(buffer));
     }
 
@@ -108,8 +131,8 @@ public sealed class PacketHeaderTests
     {
         var buffer = new byte[PacketHeader.HeaderByteLength];
         new PacketHeader(1, 1, 1, PacketFlags.None, FragmentIndex: 0, FragmentTotal: 1).WriteTo(buffer);
-        buffer[21] = 0x05;  // index
-        buffer[22] = 0x03;  // total
+        buffer[23] = 0x05;  // fragmentIndex low byte
+        buffer[25] = 0x03;  // fragmentTotal low byte
         Assert.Throws<MalformedPacketException>(() => PacketHeader.Parse(buffer));
     }
 

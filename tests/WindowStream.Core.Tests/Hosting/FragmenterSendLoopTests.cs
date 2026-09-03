@@ -196,6 +196,30 @@ public sealed class FragmenterSendLoopTests
     }
 
     [Fact]
+    public async Task DropsAFrameTooLargeToFragmentAndKeepsSendingTheNextChunk()
+    {
+        var chunks = Channel.CreateUnbounded<TaggedChunk>();
+        ScriptedPacketSender sender = new(_ => null);
+        List<PipelineEvent> reportedEvents = new();
+
+        // One fragment past the wire limit on fragmentTotal, so the fragmenter refuses the frame.
+        var oversizedPayload = new byte[(ushort.MaxValue + 1) * PacketHeader.MaximumPayloadByteLength];
+        await chunks.Writer.WriteAsync(
+            new TaggedChunk(5, new WorkerChunkFrame(100, IsKeyframe: true, Payload: oversizedPayload)));
+        await chunks.Writer.WriteAsync(Chunk(5, 200));
+        await DrainAsync(chunks, sender, () => ViewerEndpoint, CreateDiagnostics(reportedEvents));
+
+        Assert.Single(sender.DeliveredPackets);
+        Assert.Equal(200ul, sender.DeliveredPackets[0].Header.PresentationTimestampMicroseconds);
+
+        var dropped = Assert.IsType<PipelineEvent.FrameDropped>(Assert.Single(reportedEvents));
+        Assert.Equal(5, dropped.StreamId);
+        Assert.Equal(oversizedPayload.Length, dropped.ByteLength);
+        Assert.Equal(Severity.Warning, dropped.Severity);
+        Assert.NotEmpty(dropped.Reason);
+    }
+
+    [Fact]
     public void ConstructorRejectsNullDependencies()
     {
         var chunks = Channel.CreateUnbounded<TaggedChunk>();

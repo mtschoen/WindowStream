@@ -22,9 +22,10 @@ class CoverageGapTest {
             0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x02,
-            0x00,
-            0x01,
-            0x00,
+            0x00,        // reserved
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x01,  // fragmentTotal = 1
+            0x00, 0x00,  // reserved
             0x11
         )
         val header = PacketHeader.parse(packet, packet.size)
@@ -42,9 +43,10 @@ class CoverageGapTest {
             0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,
-            0x00,
-            0x02,
-            0x00,
+            0x00,        // reserved
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x02,  // fragmentTotal = 2
+            0x00, 0x00,  // reserved
             0xAA.toByte()
         )
         val header = PacketHeader.parse(packet, packet.size)
@@ -62,9 +64,10 @@ class CoverageGapTest {
             0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00,
-            0x00,
-            0x02,
-            0x00,
+            0x00,        // reserved
+            0x00, 0x00,  // fragmentIndex = 0
+            0x00, 0x02,  // fragmentTotal = 2
+            0x00, 0x00,  // reserved
             0xAA.toByte()
         )
         val firstHeader = PacketHeader.parse(first, first.size)

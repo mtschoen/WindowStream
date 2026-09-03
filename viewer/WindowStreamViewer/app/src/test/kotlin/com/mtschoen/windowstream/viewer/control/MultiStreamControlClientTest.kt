@@ -96,22 +96,32 @@ class MultiStreamControlClientTest {
         serverBlock: suspend (socket: Socket, input: java.io.InputStream, output: java.io.OutputStream) -> Unit
     ): Pair<ServerSocket, Job> {
         val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val clientSocketHolder = java.util.concurrent.atomic.AtomicReference<Socket>()
         val job = scope.launch(Dispatchers.IO) {
-            val clientSocket: Socket = serverSocket.accept()
-            clientSocket.use { socket ->
-                val input = socket.getInputStream()
-                val output = socket.getOutputStream()
-                // Consume HELLO
-                readMessage(input)
-                // Send SERVER_HELLO
-                writeMessage(output, serverHello)
-                // Consume VIEWER_READY
-                readMessage(input)
-                serverBlock(socket, input, output)
+            try {
+                val clientSocket: Socket = serverSocket.accept()
+                clientSocketHolder.set(clientSocket)
+                clientSocket.use { socket ->
+                    val input = socket.getInputStream()
+                    val output = socket.getOutputStream()
+                    // Consume HELLO
+                    readMessage(input)
+                    // Send SERVER_HELLO
+                    writeMessage(output, serverHello)
+                    // Consume VIEWER_READY
+                    readMessage(input)
+                    serverBlock(socket, input, output)
+                }
+            } catch (_: Exception) {
             }
+        }
+        job.invokeOnCompletion {
+            runCatching { clientSocketHolder.get()?.close() }
+            runCatching { serverSocket.close() }
         }
         return serverSocket to job
     }
+
 
     // ─── Tests ────────────────────────────────────────────────────────────────────
 
@@ -684,9 +694,10 @@ class MultiStreamControlClientTest {
         assertEquals("HEARTBEAT_TIMEOUT", (error as ControlMessage.ErrorMessage).code)
 
         connection.close()
-        serverJob.cancelAndJoin()
         serverSocket.close()
+        serverJob.cancelAndJoin()
     }
+
 
     @Test
     fun `connect emits TcpConnectFailed when socketFactory throws`() = runBlocking {

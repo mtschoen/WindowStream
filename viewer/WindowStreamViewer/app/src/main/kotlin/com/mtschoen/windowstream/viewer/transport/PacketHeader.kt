@@ -2,6 +2,12 @@ package com.mtschoen.windowstream.viewer.transport
 
 class MalformedPacketException(message: String) : RuntimeException(message)
 
+/**
+ * The 28-byte wire header on every video datagram, all fields big-endian:
+ * [0,4) magic 'WSTR', [4,8) streamId, [8,12) sequence, [12,20) presentation timestamp in
+ * microseconds, [20] flags, [21] reserved zero, [22,24) fragmentIndex, [24,26) fragmentTotal,
+ * [26,28) reserved zero. The server's PacketHeader.cs mirrors this layout byte for byte.
+ */
 class PacketHeader internal constructor(
     val streamId: Int,
     val sequence: Long,
@@ -26,7 +32,7 @@ class PacketHeader internal constructor(
     }
 
     companion object {
-        const val HEADER_BYTE_LENGTH: Int = 24
+        const val HEADER_BYTE_LENGTH: Int = 28
         const val MAXIMUM_PAYLOAD_BYTE_LENGTH: Int = 1200
         const val MAGIC_VALUE: Int = 0x57535452
         const val FLAG_IDR_FRAME: Int = 0x01
@@ -44,8 +50,8 @@ class PacketHeader internal constructor(
             val sequence: Long = readBigEndianInt(buffer, 8).toLong() and 0xFFFF_FFFFL
             val presentationTimestampMicroseconds: Long = readBigEndianLong(buffer, 12)
             val flags: Int = buffer[20].toInt() and 0xFF
-            val fragmentIndex: Int = buffer[21].toInt() and 0xFF
-            val fragmentTotal: Int = buffer[22].toInt() and 0xFF
+            val fragmentIndex: Int = readBigEndianUnsignedShort(buffer, 22)
+            val fragmentTotal: Int = readBigEndianUnsignedShort(buffer, 24)
             if (fragmentTotal == 0) {
                 throw MalformedPacketException("fragmentTotal must be >= 1")
             }
@@ -67,6 +73,10 @@ class PacketHeader internal constructor(
                 payloadOffset = HEADER_BYTE_LENGTH,
                 payloadLength = payloadLength
             )
+        }
+
+        private fun readBigEndianUnsignedShort(buffer: ByteArray, offset: Int): Int {
+            return ((buffer[offset].toInt() and 0xFF) shl 8) or (buffer[offset + 1].toInt() and 0xFF)
         }
 
         private fun readBigEndianInt(buffer: ByteArray, offset: Int): Int {

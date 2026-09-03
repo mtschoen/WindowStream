@@ -2,15 +2,21 @@ using System.Buffers.Binary;
 
 namespace WindowStream.Core.Transport;
 
+/// <summary>
+/// The 28-byte wire header on every video datagram, all fields big-endian:
+/// [0,4) magic 'WSTR', [4,8) streamId, [8,12) sequence, [12,20) presentation timestamp in
+/// microseconds, [20] flags, [21] reserved zero, [22,24) fragmentIndex, [24,26) fragmentTotal,
+/// [26,28) reserved zero. The viewer's PacketHeader.kt mirrors this layout byte for byte.
+/// </summary>
 public readonly record struct PacketHeader(
     uint StreamId,
     uint Sequence,
     ulong PresentationTimestampMicroseconds,
     PacketFlags Flags,
-    byte FragmentIndex,
-    byte FragmentTotal)
+    ushort FragmentIndex,
+    ushort FragmentTotal)
 {
-    public const int HeaderByteLength = 24;
+    public const int HeaderByteLength = 28;
     public const int MaximumPayloadByteLength = 1200;
     public const uint MagicValue = 0x57535452; // 'WSTR'
 
@@ -26,8 +32,8 @@ public readonly record struct PacketHeader(
             checked((uint)Sequence),
             checked((ulong)PresentationTimestampMicroseconds),
             Flags,
-            checked((byte)FragmentIndex),
-            checked((byte)FragmentTotal))
+            checked((ushort)FragmentIndex),
+            checked((ushort)FragmentTotal))
     {
         if (FragmentTotal <= 0)
         {
@@ -55,9 +61,11 @@ public readonly record struct PacketHeader(
         BinaryPrimitives.WriteUInt32BigEndian(destination[8..12], Sequence);
         BinaryPrimitives.WriteUInt64BigEndian(destination[12..20], PresentationTimestampMicroseconds);
         destination[20] = (byte)Flags;
-        destination[21] = FragmentIndex;
-        destination[22] = FragmentTotal;
-        destination[23] = 0x00;
+        destination[21] = 0x00;
+        BinaryPrimitives.WriteUInt16BigEndian(destination[22..24], FragmentIndex);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[24..26], FragmentTotal);
+        destination[26] = 0x00;
+        destination[27] = 0x00;
     }
 
     public static PacketHeader Parse(ReadOnlySpan<byte> source)
@@ -76,8 +84,8 @@ public readonly record struct PacketHeader(
         var sequence = BinaryPrimitives.ReadUInt32BigEndian(source[8..12]);
         var presentationTimestamp = BinaryPrimitives.ReadUInt64BigEndian(source[12..20]);
         var flags = source[20];
-        var fragmentIndex = source[21];
-        var fragmentTotal = source[22];
+        var fragmentIndex = BinaryPrimitives.ReadUInt16BigEndian(source[22..24]);
+        var fragmentTotal = BinaryPrimitives.ReadUInt16BigEndian(source[24..26]);
         if (fragmentTotal == 0)
         {
             throw new MalformedPacketException("fragmentTotal must be at least 1");
