@@ -68,6 +68,10 @@ symbols are exported.
   `SIO_UDP_CONNRESET` at bind time so the socket stops surfacing the ICMP reply at all, and `FragmenterSendLoop` guards each send and reports
   `UdpSendFailed` instead of unwinding. `OperationCanceledException` is the only exit path a send loop may have, and `SendLoopObserver` reports
   `SendLoopEnded` if one ends anyway while the coordinator is still up.
+- **Window catalogue eligibility.** `WindowEnumerator` lists only visible, titled, non-system windows that are plausible application surfaces:
+  exclude `WS_EX_TOOLWINDOW`, windows with neither `WS_CAPTION` nor `WS_EX_APPWINDOW`, owned `WS_POPUP` windows, and client areas below 64x64
+  physical pixels. The minimum-size gate deliberately uses `GetClientRect`; the `WindowInformation` dimensions sent to viewers remain the outer
+  `GetWindowRect` dimensions. Keep the fake-window rejection matrix in `WindowEnumeratorTests` synchronized with these rules.
 
 ### Open future work
 

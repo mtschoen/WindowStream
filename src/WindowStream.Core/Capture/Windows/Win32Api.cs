@@ -7,6 +7,10 @@ namespace WindowStream.Core.Capture.Windows;
 
 public sealed class Win32Api : IWin32Api
 {
+    const int WindowStyleIndex = -16;
+    const int ExtendedWindowStyleIndex = -20;
+    const uint OwnerWindowRelationship = 4;
+
     delegate bool EnumWindowsProcedure(IntPtr windowHandle, IntPtr parameter);
 
     [DllImport("user32.dll")]
@@ -28,6 +32,22 @@ public sealed class Win32Api : IWin32Api
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern int GetClassName(IntPtr windowHandle, StringBuilder builder, int maximumCount);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int GetWindowLong32(IntPtr windowHandle, int index);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern IntPtr GetWindowLongPtr64(IntPtr windowHandle, int index);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern IntPtr GetWindow(IntPtr windowHandle, uint relationship);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool GetClientRect(IntPtr windowHandle, out NativeRect rect);
 
     [DllImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -65,6 +85,20 @@ public sealed class Win32Api : IWin32Api
         return buffer.ToString();
     }
 
+    public uint GetWindowStyle(IntPtr handle) =>
+        unchecked((uint)GetWindowLongPointer(handle, WindowStyleIndex).ToInt64());
+
+    public uint GetWindowExtendedStyle(IntPtr handle) =>
+        unchecked((uint)GetWindowLongPointer(handle, ExtendedWindowStyleIndex).ToInt64());
+
+    public bool HasOwnerWindow(IntPtr handle) =>
+        GetWindow(handle, OwnerWindowRelationship) != IntPtr.Zero;
+
+    static IntPtr GetWindowLongPointer(IntPtr handle, int index) =>
+        IntPtr.Size == 8
+            ? GetWindowLongPtr64(handle, index)
+            : new IntPtr(GetWindowLong32(handle, index));
+
     public (int processIdentifier, string processName) GetWindowProcess(IntPtr handle)
     {
         _ = GetWindowThreadProcessId(handle, out var processIdentifier);
@@ -87,6 +121,16 @@ public sealed class Win32Api : IWin32Api
         {
             return (0, 0);
         }
+        return (rect.right - rect.left, rect.bottom - rect.top);
+    }
+
+    public (int widthPixels, int heightPixels) GetWindowClientSize(IntPtr handle)
+    {
+        if (!GetClientRect(handle, out var rect))
+        {
+            return (0, 0);
+        }
+
         return (rect.right - rect.left, rect.bottom - rect.top);
     }
 }

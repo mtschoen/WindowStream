@@ -17,12 +17,26 @@ public sealed class WindowEnumerator : IWindowEnumerator
             var title = _win32Api.GetWindowTitle(handle);
             var className = _win32Api.GetWindowClassName(handle);
             var size = _win32Api.GetWindowSize(handle);
+            var windowStyle = _win32Api.GetWindowStyle(handle);
+            var extendedWindowStyle = _win32Api.GetWindowExtendedStyle(handle);
+            var hasOwner = _win32Api.HasOwnerWindow(handle);
+            var clientSize = _win32Api.GetWindowClientSize(handle);
 
             if (!WindowEnumerationFilters.PassesFilters(
-                visible, title, className, size.widthPixels, size.heightPixels))
+                visible,
+                title,
+                className,
+                size.widthPixels,
+                size.heightPixels,
+                windowStyle,
+                extendedWindowStyle,
+                hasOwner,
+                clientSize.widthPixels,
+                clientSize.heightPixels))
             {
                 continue;
             }
+
             var process = _win32Api.GetWindowProcess(handle);
             yield return new WindowInformation(
                 new WindowHandle(handle.ToInt64()),
