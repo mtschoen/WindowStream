@@ -122,6 +122,23 @@ public class WorkerSupervisorTests
     }
 
     [Fact]
+    public async Task StopStream_WithReason_FiresEndedWithSuppliedReason()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = new WorkerSupervisor(launcher, maximumConcurrentStreams: 4);
+        TaskCompletionSource<StreamEndedEventArguments> ended = new();
+        supervisor.StreamEnded += (_, arguments) => ended.TrySetResult(arguments);
+
+        var handle = await supervisor.StartStreamAsync(
+            1, 0x100, DefaultEncoderOptions(), CancellationToken.None);
+        await supervisor.StopStreamAsync(handle.StreamId, StreamStoppedReason.ViewerDisconnected);
+
+        var observed = await ended.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(handle.StreamId, observed.StreamId);
+        Assert.Equal(StreamStoppedReason.ViewerDisconnected, observed.Reason);
+    }
+
+    [Fact]
     public async Task GetPipe_KnownStreamId_ReturnsPipe()
     {
         var launcher = new FakeLauncher();

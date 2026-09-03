@@ -440,6 +440,9 @@ returns and feeds results back as `ConnectionEvent`s across both 2D Home Space a
   `InetSocketAddress` constructor and is NOT covered by that timeout (irrelevant for the IP literals mDNS supplies).
 - **Windows are reopened by native handle**, not by window id: a restarted coordinator assigns fresh ids. Windows that no longer exist are skipped
   and counted in the `WindowsReopened` event.
+- **The active viewer connection owns every stream it opens.** When that control connection ends, `CoordinatorControlServer` stops all of its active
+  workers with `StreamStoppedReason.ViewerDisconnected` before releasing the one-viewer slot. A reconnect opens replacement streams by native
+  window handle, so workers never survive for adoption by a later connection.
 - **Diagnostics:** `ConnectionLost`, `ReconnectScheduled`, `Reconnected`, and `WindowsReopened` flow through the `Diagnostics` facade like every other
   `PipelineEvent`, so they land in the in-app event log, the state board, and the JSONL file log.
 

@@ -224,6 +224,16 @@ class ProtocolSerializationTest {
     }
 
     @Test
+    fun `viewer disconnected reason uses stable wire form`() {
+        val message: ControlMessage = ControlMessage.StreamStopped(
+            streamId = 1,
+            reason = StreamStoppedReason.ViewerDisconnected
+        )
+        val encoded: String = json.encodeToString(ControlMessage.serializer(), message)
+        assertTrue(encoded.contains("\"reason\":\"VIEWER_DISCONNECTED\""), "encoded=$encoded")
+    }
+
+    @Test
     fun `window descriptor round trips inside a window snapshot`() {
         val descriptor = WindowDescriptor(
             windowId = ULong.MAX_VALUE,

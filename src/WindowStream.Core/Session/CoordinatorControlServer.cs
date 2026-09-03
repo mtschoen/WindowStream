@@ -210,6 +210,8 @@ public sealed class CoordinatorControlServer : IAsyncDisposable
         }
         finally
         {
+            await StopViewerStreamsAsync().ConfigureAwait(false);
+
             IPEndPoint? disconnectedEndpoint;
             lock (_stateLock)
             {
@@ -222,6 +224,22 @@ public sealed class CoordinatorControlServer : IAsyncDisposable
                 ViewerDisconnected?.Invoke(this, new ViewerDisconnectedEventArguments(disconnectedEndpoint.ToString()));
             }
             await channel.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    async Task StopViewerStreamsAsync()
+    {
+        int[] streamIds;
+        lock (_stateLock)
+        {
+            streamIds = _streamIdToWindowId.Keys.ToArray();
+        }
+
+        foreach (var streamId in streamIds)
+        {
+            await _supervisor.StopStreamAsync(
+                streamId,
+                StreamStoppedReason.ViewerDisconnected).ConfigureAwait(false);
         }
     }
 

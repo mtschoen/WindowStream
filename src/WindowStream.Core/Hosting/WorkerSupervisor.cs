@@ -53,13 +53,15 @@ public sealed class WorkerSupervisor : IAsyncDisposable
         return new StreamHandle(streamId, windowId);
     }
 
-    public async Task StopStreamAsync(int streamId)
+    public async Task StopStreamAsync(
+        int streamId,
+        StreamStoppedReason reason = StreamStoppedReason.ClosedByViewer)
     {
         if (!_activeStreams.TryGetValue(streamId, out var record))
         {
             return;
         }
-        record.Expected = ExpectedExit.ClosedByViewer;
+        record.ExpectedStopReason ??= reason;
         record.Handle.Kill();
         await record.Handle.DisposeAsync().ConfigureAwait(false);
     }
@@ -71,16 +73,12 @@ public sealed class WorkerSupervisor : IAsyncDisposable
     {
         var exitCode = await record.Handle.WaitForExitAsync().ConfigureAwait(false);
         _activeStreams.TryRemove(record.StreamId, out _);
-        var reason = record.Expected switch
+        var reason = record.ExpectedStopReason ?? exitCode switch
         {
-            ExpectedExit.ClosedByViewer => StreamStoppedReason.ClosedByViewer,
-            _ => exitCode switch
-            {
-                0 => StreamStoppedReason.ClosedByViewer,
-                1 => StreamStoppedReason.EncoderFailed,
-                2 => StreamStoppedReason.CaptureFailed,
-                _ => StreamStoppedReason.EncoderFailed
-            }
+            0 => StreamStoppedReason.ClosedByViewer,
+            1 => StreamStoppedReason.EncoderFailed,
+            2 => StreamStoppedReason.CaptureFailed,
+            _ => StreamStoppedReason.EncoderFailed
         };
         StreamEnded?.Invoke(this, new StreamEndedEventArguments(record.StreamId, reason));
     }
@@ -94,16 +92,10 @@ public sealed class WorkerSupervisor : IAsyncDisposable
         _disposed = true;
         foreach (var pair in _activeStreams)
         {
-            pair.Value.Expected = ExpectedExit.ClosedByViewer;
+            pair.Value.ExpectedStopReason ??= StreamStoppedReason.ClosedByViewer;
             pair.Value.Handle.Kill();
             await pair.Value.Handle.DisposeAsync().ConfigureAwait(false);
         }
-    }
-
-    enum ExpectedExit
-    {
-        Unset,
-        ClosedByViewer
     }
 
     sealed class ActiveStream
@@ -113,7 +105,6 @@ public sealed class WorkerSupervisor : IAsyncDisposable
             StreamId = streamId;
             WindowId = windowId;
             Handle = handle;
-            Expected = ExpectedExit.Unset;
         }
 
         public int StreamId { get; }
@@ -124,6 +115,6 @@ public sealed class WorkerSupervisor : IAsyncDisposable
 
         public IWorkerHandle Handle { get; }
 
-        public ExpectedExit Expected { get; set; }
+        public StreamStoppedReason? ExpectedStopReason { get; set; }
     }
 }

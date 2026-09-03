@@ -36,6 +36,7 @@ data class WindowDescriptor(
 @Serializable
 enum class StreamStoppedReason {
     @SerialName("CLOSED_BY_VIEWER") ClosedByViewer,
+    @SerialName("VIEWER_DISCONNECTED") ViewerDisconnected,
     @SerialName("WINDOW_GONE") WindowGone,
     @SerialName("ENCODER_FAILED") EncoderFailed,
     @SerialName("CAPTURE_FAILED") CaptureFailed,

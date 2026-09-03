@@ -7,6 +7,7 @@ public sealed class StreamStoppedReasonTests
 {
     [Theory]
     [InlineData(StreamStoppedReason.ClosedByViewer, "CLOSED_BY_VIEWER")]
+    [InlineData(StreamStoppedReason.ViewerDisconnected, "VIEWER_DISCONNECTED")]
     [InlineData(StreamStoppedReason.WindowGone, "WINDOW_GONE")]
     [InlineData(StreamStoppedReason.EncoderFailed, "ENCODER_FAILED")]
     [InlineData(StreamStoppedReason.CaptureFailed, "CAPTURE_FAILED")]

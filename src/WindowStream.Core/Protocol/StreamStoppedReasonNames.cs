@@ -7,6 +7,7 @@ public static class StreamStoppedReasonNames
         return reason switch
         {
             StreamStoppedReason.ClosedByViewer => "CLOSED_BY_VIEWER",
+            StreamStoppedReason.ViewerDisconnected => "VIEWER_DISCONNECTED",
             StreamStoppedReason.WindowGone => "WINDOW_GONE",
             StreamStoppedReason.EncoderFailed => "ENCODER_FAILED",
             StreamStoppedReason.CaptureFailed => "CAPTURE_FAILED",
@@ -21,6 +22,7 @@ public static class StreamStoppedReasonNames
         return wireName switch
         {
             "CLOSED_BY_VIEWER" => StreamStoppedReason.ClosedByViewer,
+            "VIEWER_DISCONNECTED" => StreamStoppedReason.ViewerDisconnected,
             "WINDOW_GONE" => StreamStoppedReason.WindowGone,
             "ENCODER_FAILED" => StreamStoppedReason.EncoderFailed,
             "CAPTURE_FAILED" => StreamStoppedReason.CaptureFailed,

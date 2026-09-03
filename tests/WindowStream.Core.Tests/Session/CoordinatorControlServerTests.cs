@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using WindowStream.Core.Capture.Detection;
 using WindowStream.Core.Encode;
@@ -419,6 +420,41 @@ public sealed class CoordinatorControlServerTests
     }
 
     [Fact]
+    public async Task ViewerDisconnect_StopsEveryOpenedStream_WithViewerDisconnectedReason()
+    {
+        using var cancellation = new CancellationTokenSource(DefaultTestTimeout);
+        await using var harness = CoordinatorControlServerTestHarness.Start();
+        harness.WindowToHwnd[1] = 0x100;
+        harness.WindowToHwnd[2] = 0x200;
+        harness.WindowToEncoder[1] = DefaultEncoder();
+        harness.WindowToEncoder[2] = DefaultEncoder();
+
+        var stoppedReasons = new ConcurrentDictionary<int, StreamStoppedReason>();
+        var bothStopped = new TaskCompletionSource();
+        harness.Supervisor.StreamEnded += (_, arguments) =>
+        {
+            stoppedReasons[arguments.StreamId] = arguments.Reason;
+            if (stoppedReasons.Count == 2)
+            {
+                bothStopped.TrySetResult();
+            }
+        };
+
+        var viewer = await harness.ConnectAndHandshakeAsync(cancellation.Token);
+        await viewer.SendAsync(new OpenStreamMessage(WindowId: 1), cancellation.Token);
+        var first = await NextNonHeartbeatAsync<StreamStartedMessage>(viewer, cancellation.Token);
+        await viewer.SendAsync(new OpenStreamMessage(WindowId: 2), cancellation.Token);
+        var second = await NextNonHeartbeatAsync<StreamStartedMessage>(viewer, cancellation.Token);
+
+        await viewer.DisposeAsync();
+        await bothStopped.Task.WaitAsync(cancellation.Token);
+
+        Assert.Equal(StreamStoppedReason.ViewerDisconnected, stoppedReasons[first.StreamId]);
+        Assert.Equal(StreamStoppedReason.ViewerDisconnected, stoppedReasons[second.StreamId]);
+        Assert.All(harness.Launcher.Launched, worker => Assert.True(worker.HasExited));
+    }
+
+    [Fact]
     public async Task ViewerReady_WithoutRemoteAddress_IsIgnored()
     {
         using var cancellation = new CancellationTokenSource(DefaultTestTimeout);
@@ -567,10 +603,12 @@ public sealed class CoordinatorControlServerTests
         TaskCompletionSource<StreamEndedEventArguments> endedSource = new();
         harness.Supervisor.StreamEnded += (_, arguments) => endedSource.TrySetResult(arguments);
 
-        // Now fire StreamEnded - must not throw, no channel to write to.
-        harness.Launcher.Launched.Single().SimulateEncoderFailure();
+        // Now fire StreamEnded for a stream started with no active channel - must not throw.
+        var handle = await harness.Supervisor.StartStreamAsync(
+            windowId: 1, hwnd: 0x100, DefaultEncoder(), cancellation.Token);
+        harness.Launcher.Launched.Last().SimulateEncoderFailure();
         var ended = await endedSource.Task.WaitAsync(cancellation.Token);
-        Assert.Equal(1, ended.StreamId);
+        Assert.Equal(handle.StreamId, ended.StreamId);
         Assert.Equal(StreamStoppedReason.EncoderFailed, ended.Reason);
     }
 

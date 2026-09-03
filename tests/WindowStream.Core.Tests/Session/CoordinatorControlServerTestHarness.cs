@@ -166,6 +166,8 @@ sealed class CoordinatorControlServerTestHarness : IAsyncDisposable
     {
         readonly TaskCompletionSource<int> _exitSource = new();
 
+        public bool HasExited => _exitSource.Task.IsCompleted;
+
         public Stream Pipe { get; } = new MemoryStream();
 
         public int ProcessId => 0;
