@@ -3,6 +3,7 @@ package com.mtschoen.windowstream.viewer.control
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -30,6 +32,14 @@ class ControlClientTest {
 
     private fun loopbackAddress(): String =
         InetAddress.getLoopbackAddress().hostAddress ?: "127.0.0.1"
+
+    private fun framedMessage(message: ControlMessage): ByteArray =
+        ByteArrayOutputStream().also { output ->
+            val payload = ProtocolSerialization.json
+                .encodeToString(ControlMessage.serializer(), message)
+                .toByteArray(Charsets.UTF_8)
+            LengthPrefixFraming.writeFrame(output, payload)
+        }.toByteArray()
 
     @Test
     fun `sends HELLO on connect and receives SERVER_HELLO`() = runBlocking {
@@ -116,6 +126,11 @@ class ControlClientTest {
                 val output = socket.getOutputStream()
                 // Read HELLO
                 LengthPrefixFraming.readFrame(input)
+                val serverHelloPayload: String = ProtocolSerialization.json.encodeToString(
+                    ControlMessage.serializer(),
+                    ControlMessage.ServerHello(serverVersion = 2, udpPort = 0, windows = emptyList())
+                )
+                LengthPrefixFraming.writeFrame(output, serverHelloPayload.toByteArray(Charsets.UTF_8))
                 // Write negative-length prefix — triggers MalformedFrameException (non-null message)
                 output.write(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
                 output.flush()
@@ -147,18 +162,35 @@ class ControlClientTest {
 
     @Test
     fun `TRANSPORT_FAILURE uses fallback text when throwable has null message`() = runBlocking {
-        // Build a mock socket whose input stream throws RuntimeException() (null message)
-        // after delivering the HELLO write buffer
+        // Build a mock socket whose input stream delivers a SERVER_HELLO handshake and then
+        // throws RuntimeException() (null message) once the reader loop keeps reading.
         val helloOutput = ByteArrayOutputStream()
+        val serverHelloPayload: ByteArray = ProtocolSerialization.json.encodeToString(
+            ControlMessage.serializer(),
+            ControlMessage.ServerHello(serverVersion = 2, udpPort = 0, windows = emptyList())
+        ).toByteArray(Charsets.UTF_8)
+        val framedServerHello = ByteArrayOutputStream().also {
+            LengthPrefixFraming.writeFrame(it, serverHelloPayload)
+        }.toByteArray()
         val mockSocket = mockk<Socket>(relaxed = true)
         val mockOutput = mockk<OutputStream>(relaxed = true)
         every { mockSocket.getOutputStream() } returns mockOutput
-        // Capture what is written to the output stream so we can include it in the fake input
-        val writtenPayloads: MutableList<ByteArray> = mutableListOf()
         every { mockSocket.getInputStream() } answers {
-            // Return an InputStream that throws RuntimeException() (null message) on first read
+            // Deliver the handshake frame, then throw RuntimeException() (null message) on the
+            // reader loop's next read.
+            val handshakeInput = ByteArrayInputStream(framedServerHello)
             object : java.io.InputStream() {
-                override fun read(): Int = throw RuntimeException() // null message
+                override fun read(): Int {
+                    val value = handshakeInput.read()
+                    if (value == -1) throw RuntimeException()
+                    return value
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    val count = handshakeInput.read(buffer, offset, length)
+                    if (count == -1) throw RuntimeException()
+                    return count
+                }
             }
         }
         every { mockOutput.write(any<Int>()) } answers { helloOutput.write(firstArg<Int>()) }
@@ -216,8 +248,11 @@ class ControlClientTest {
                 try { input.read() } catch (_: Exception) { }
             }
         }
-        // Use a scheduler with very short timeout to trigger quickly
-        var timeValue = 0L
+        // Use a scheduler with very short timeout to trigger quickly. The clock is an
+        // AtomicLong (not a plain var) so the write from this test coroutine is guaranteed
+        // to be visible to the heartbeat scheduler's IO-dispatched coroutine; it is state-driven
+        // (advanced once, deliberately, by set()), never derived from how many times it is read.
+        val timeoutClock = java.util.concurrent.atomic.AtomicLong(0L)
         val client = ControlClient(
             host = loopbackAddress(),
             port = port,
@@ -226,7 +261,7 @@ class ControlClientTest {
                 HeartbeatScheduler(
                     sendInterval = 100.milliseconds,
                     silenceTimeout = 300.milliseconds,
-                    currentTimeMilliseconds = { timeValue }
+                    currentTimeMilliseconds = { timeoutClock.get() }
                 )
             }
         )
@@ -238,7 +273,7 @@ class ControlClientTest {
             connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
         }
         // Advance fake time past timeout threshold so scheduler fires timeout on next tick
-        timeValue = 400L
+        timeoutClock.set(400L)
         // Await HEARTBEAT_TIMEOUT error message from incoming
         val errorMessage: ControlMessage = withTimeout(5.seconds) { errorDeferred.await() }
         assertTrue(errorMessage is ControlMessage.ErrorMessage)
@@ -272,8 +307,9 @@ class ControlClientTest {
                 receivedFrames.add(String(heartbeatFrame, Charsets.UTF_8))
             }
         }
-        // Use short send interval so heartbeat fires quickly
-        var timeValue = 0L
+        // Use short send interval so heartbeat fires quickly. AtomicLong for the same
+        // cross-thread visibility reason as the timeout test above.
+        val heartbeatClock = java.util.concurrent.atomic.AtomicLong(0L)
         val client = ControlClient(
             host = loopbackAddress(),
             port = port,
@@ -282,7 +318,7 @@ class ControlClientTest {
                 HeartbeatScheduler(
                     sendInterval = 100.milliseconds,
                     silenceTimeout = 60.seconds,
-                    currentTimeMilliseconds = { timeValue }
+                    currentTimeMilliseconds = { heartbeatClock.get() }
                 )
             }
         )
@@ -291,12 +327,150 @@ class ControlClientTest {
         // Wait for SERVER_HELLO
         withTimeout(2.seconds) { connection.incoming.first() }
         // Advance time past the send interval to trigger heartbeat on next scheduler tick
-        timeValue = 500L
+        heartbeatClock.set(500L)
         withTimeout(5.seconds) { serverJob.join() }
         connection.close()
         serverSocket.close()
         assertTrue(receivedFrames.isNotEmpty())
         assertTrue(receivedFrames[0].contains("HEARTBEAT"))
     }
+
+    @Test
+    fun `connect rejects mismatched server version and closes socket`() = runBlocking {
+        val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val clientSocketClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val serverJob: Job = launch(Dispatchers.IO) {
+            serverSocket.accept().use { socket ->
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
+                LengthPrefixFraming.readFrame(input) ?: error("no hello")
+                val serverHelloPayload: String = ProtocolSerialization.json.encodeToString(
+                    ControlMessage.serializer(),
+                    ControlMessage.ServerHello(serverVersion = 1, udpPort = 0, windows = emptyList())
+                )
+                LengthPrefixFraming.writeFrame(output, serverHelloPayload.toByteArray(Charsets.UTF_8))
+                clientSocketClosed.set(input.read() == -1)
+            }
+        }
+        val client = ControlClient(
+            host = loopbackAddress(),
+            port = serverSocket.localPort,
+            displayCapabilities = DisplayCapabilities(1920, 1080, listOf("h264"))
+        )
+
+        val exception = org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            client.connect(CoroutineScope(Dispatchers.IO))
+        }
+
+        assertEquals("server version 1 does not match viewer version 2", exception.message)
+        withTimeout(2.seconds) { serverJob.join() }
+        assertTrue(clientSocketClosed.get())
+        serverSocket.close()
+    }
+
+    @Test
+    fun `connect rejects invalid handshake responses and closes each socket`() = runBlocking {
+        val cases = listOf(
+            ByteArray(0) to "server closed connection before SERVER_HELLO",
+            framedMessage(ControlMessage.ErrorMessage("VERSION_MISMATCH", "upgrade required")) to
+                "server rejected connection with error: VERSION_MISMATCH: upgrade required",
+            framedMessage(ControlMessage.Heartbeat) to "expected SERVER_HELLO but got Heartbeat"
+        )
+
+        for ((response, expectedMessage) in cases) {
+            val socket = mockk<Socket>(relaxed = true)
+            every { socket.getInputStream() } returns ByteArrayInputStream(response)
+            every { socket.getOutputStream() } returns ByteArrayOutputStream()
+            val client = ControlClient(
+                host = "127.0.0.1",
+                port = 0,
+                displayCapabilities = DisplayCapabilities(1920, 1080, listOf("h264")),
+                socketFactory = { _, _ -> socket }
+            )
+
+            val exception = org.junit.jupiter.api.assertThrows<RuntimeException> {
+                client.connect(CoroutineScope(Dispatchers.IO))
+            }
+
+            assertEquals(expectedMessage, exception.message)
+            verify(exactly = 1) { socket.close() }
+        }
+    }
+
+    @Test
+    fun `reader forwards messages received after server hello`() = runBlocking {
+        val inputBytes = framedMessage(
+            ControlMessage.ServerHello(serverVersion = 2, udpPort = 0, windows = emptyList())
+        ) + framedMessage(ControlMessage.Heartbeat)
+        val socket = mockk<Socket>(relaxed = true)
+        every { socket.getInputStream() } returns ByteArrayInputStream(inputBytes)
+        every { socket.getOutputStream() } returns ByteArrayOutputStream()
+        val client = ControlClient(
+            host = "127.0.0.1",
+            port = 0,
+            displayCapabilities = DisplayCapabilities(1920, 1080, listOf("h264")),
+            socketFactory = { _, _ -> socket }
+        )
+
+        val connection = client.connect(CoroutineScope(Dispatchers.IO))
+
+        assertEquals(ControlMessage.Heartbeat, withTimeout(2.seconds) {
+            connection.incoming.first { it is ControlMessage.Heartbeat }
+        })
+        connection.close()
+    }
+
+    @Test
+    fun `connect throws SocketTimeoutException and closes socket when server is silent during handshake`() = runBlocking {
+        val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val clientSocketClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val serverJob: Job = launch(Dispatchers.IO) {
+            serverSocket.accept().use { socket ->
+                val input = socket.getInputStream()
+                LengthPrefixFraming.readFrame(input) ?: error("no hello")
+                // Stay silent without closing or sending SERVER_HELLO
+                clientSocketClosed.set(input.read() == -1)
+            }
+        }
+        val client = ControlClient(
+            host = loopbackAddress(),
+            port = serverSocket.localPort,
+            displayCapabilities = DisplayCapabilities(1920, 1080, listOf("h264")),
+            handshakeTimeoutMilliseconds = 150
+        )
+
+        org.junit.jupiter.api.assertThrows<SocketTimeoutException> {
+            client.connect(CoroutineScope(Dispatchers.IO))
+        }
+
+        withTimeout(2.seconds) { serverJob.join() }
+        assertTrue(clientSocketClosed.get())
+        serverSocket.close()
+    }
+
+    @Test
+    fun `connect configures handshake read timeout and resets it after successful handshake`() = runBlocking {
+        val inputBytes = framedMessage(
+            ControlMessage.ServerHello(serverVersion = 2, udpPort = 0, windows = emptyList())
+        )
+        val socket = mockk<Socket>(relaxed = true)
+        every { socket.getInputStream() } returns ByteArrayInputStream(inputBytes)
+        every { socket.getOutputStream() } returns ByteArrayOutputStream()
+        val client = ControlClient(
+            host = "127.0.0.1",
+            port = 0,
+            displayCapabilities = DisplayCapabilities(1920, 1080, listOf("h264")),
+            handshakeTimeoutMilliseconds = 3_000,
+            socketFactory = { _, _ -> socket }
+        )
+
+        val connection = client.connect(CoroutineScope(Dispatchers.IO))
+        verifyOrder {
+            socket.soTimeout = 3_000
+            socket.soTimeout = 0
+        }
+        connection.close()
+    }
 }
+
 
