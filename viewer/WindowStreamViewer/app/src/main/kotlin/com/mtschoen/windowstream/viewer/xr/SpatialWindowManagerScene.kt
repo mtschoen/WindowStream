@@ -1,6 +1,10 @@
 package com.mtschoen.windowstream.viewer.xr
 
 import android.view.Surface
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +22,8 @@ import androidx.compose.material3.Surface as Material3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.Alignment
@@ -167,9 +173,14 @@ private fun WindowPanelColumn(
             .movable()
     ) {
         SpatialPanel(
+            // No .height(): omitting it lets the SpatialPanel wrap to the measured
+            // height of WindowChromeBar / WindowPendingCloseBar, so the panel cannot
+            // clip the control row or the stalled-stream indicator row at any system
+            // font scale (a fixed CHROME_HEIGHT_DP could not accommodate both at
+            // large fontScale values). Confirmed via Android XR Jetpack Compose docs:
+            // https://developer.android.com/develop/xr/jetpack-xr-sdk/ui-compose
             modifier = SubspaceModifier
                 .width(surfaceWidthDp.dp.coerceAtLeast(CHROME_MIN_WIDTH_DP.dp))
-                .height(CHROME_HEIGHT_DP.dp)
         ) {
             if (panel.isPendingClose) {
                 WindowPendingCloseBar(
@@ -241,9 +252,16 @@ private fun WindowDrawerContent(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                val exitImmersiveInteractionSource = remember { MutableInteractionSource() }
                 FilledTonalButton(
                     onClick = onRequestHomeSpace,
-                    modifier = Modifier.defaultMinSize(minWidth = 140.dp, minHeight = 48.dp),
+                    interactionSource = exitImmersiveInteractionSource,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = EXIT_IMMERSIVE_MIN_WIDTH_DP.dp,
+                            minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                        )
+                        .hoverFocusOutline(exitImmersiveInteractionSource),
                 ) {
                     Text("Exit Immersive", fontSize = 14.sp)
                 }
@@ -276,15 +294,29 @@ private fun WindowDrawerContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        val undoInteractionSource = remember { MutableInteractionSource() }
                         Button(
                             onClick = { onUndoClose(pendingClosePanel.windowId) },
-                            modifier = Modifier.defaultMinSize(minWidth = 80.dp, minHeight = 48.dp),
+                            interactionSource = undoInteractionSource,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                                    minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                )
+                                .hoverFocusOutline(undoInteractionSource),
                         ) {
                             Text("Undo", fontSize = 14.sp)
                         }
+                        val commitCloseInteractionSource = remember { MutableInteractionSource() }
                         FilledTonalButton(
                             onClick = { onCommitClose(pendingClosePanel.windowId) },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                            interactionSource = commitCloseInteractionSource,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                    minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                )
+                                .hoverFocusOutline(commitCloseInteractionSource),
                         ) {
                             Text("×", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
@@ -319,29 +351,50 @@ private fun WindowDrawerContent(
                     )
                     when {
                         panel != null && panel.isPendingClose -> {
+                            val undoInteractionSource = remember { MutableInteractionSource() }
                             Button(
                                 onClick = { onUndoClose(windowId) },
-                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                                interactionSource = undoInteractionSource,
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                                        minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                    )
+                                    .hoverFocusOutline(undoInteractionSource),
                             ) {
                                 Text("Undo", fontSize = 14.sp)
                             }
                         }
                         panel != null -> {
+                            val closeInteractionSource = remember { MutableInteractionSource() }
                             FilledTonalButton(
                                 onClick = { onClose(windowId) },
+                                interactionSource = closeInteractionSource,
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                                 ),
-                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                                        minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                    )
+                                    .hoverFocusOutline(closeInteractionSource),
                             ) {
                                 Text("Close", fontSize = 14.sp)
                             }
                         }
                         else -> {
+                            val openInteractionSource = remember { MutableInteractionSource() }
                             Button(
                                 onClick = { onSpawn(windowId) },
-                                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                                interactionSource = openInteractionSource,
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                                        minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                    )
+                                    .hoverFocusOutline(openInteractionSource),
                             ) {
                                 Text("Open", fontSize = 14.sp)
                             }
@@ -382,12 +435,18 @@ private fun ConnectionStatusRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        val retryInteractionSource = remember { MutableInteractionSource() }
         FilledTonalButton(
             onClick = onRetryRequested,
             enabled = isRetryable,
+            interactionSource = retryInteractionSource,
             modifier = Modifier
-                .defaultMinSize(minWidth = 84.dp, minHeight = 48.dp)
-                .alpha(if (isRetryable) 1f else GHOSTED_ALPHA),
+                .defaultMinSize(
+                    minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                    minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                )
+                .alpha(if (isRetryable) 1f else GHOSTED_ALPHA)
+                .hoverFocusOutline(retryInteractionSource),
         ) {
             Text("Retry", fontSize = 14.sp)
         }
@@ -417,15 +476,29 @@ private fun WindowPendingCloseBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val undoInteractionSource = remember { MutableInteractionSource() }
             Button(
                 onClick = { onUndoClose(panel.windowId) },
-                modifier = Modifier.defaultMinSize(minWidth = 84.dp, minHeight = 48.dp),
+                interactionSource = undoInteractionSource,
+                modifier = Modifier
+                    .defaultMinSize(
+                        minWidth = TEXT_BUTTON_MIN_WIDTH_DP.dp,
+                        minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                    )
+                    .hoverFocusOutline(undoInteractionSource),
             ) {
                 Text("Undo", fontSize = 14.sp)
             }
+            val commitCloseInteractionSource = remember { MutableInteractionSource() }
             FilledTonalButton(
                 onClick = { onCommitClose(panel.windowId) },
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                interactionSource = commitCloseInteractionSource,
+                modifier = Modifier
+                    .defaultMinSize(
+                        minWidth = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                        minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                    )
+                    .hoverFocusOutline(commitCloseInteractionSource),
             ) {
                 Text("×", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
@@ -461,22 +534,43 @@ private fun WindowChromeBar(
                     modifier = Modifier.weight(1f),
                 )
                 if (!panel.minimized) {
+                    val shrinkInteractionSource = remember { MutableInteractionSource() }
                     FilledTonalButton(
                         onClick = { onAdjustScale(panel.windowId, -SpatialPanelLayout.SCALE_STEP) },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        interactionSource = shrinkInteractionSource,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                            )
+                            .hoverFocusOutline(shrinkInteractionSource),
                     ) {
                         Text("−", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
+                    val growInteractionSource = remember { MutableInteractionSource() }
                     FilledTonalButton(
                         onClick = { onAdjustScale(panel.windowId, SpatialPanelLayout.SCALE_STEP) },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        interactionSource = growInteractionSource,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                                minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                            )
+                            .hoverFocusOutline(growInteractionSource),
                     ) {
                         Text("+", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                val toggleMinimizeInteractionSource = remember { MutableInteractionSource() }
                 FilledTonalButton(
                     onClick = { onToggleMinimize(panel.windowId) },
-                    modifier = Modifier.defaultMinSize(minWidth = 100.dp, minHeight = 48.dp),
+                    interactionSource = toggleMinimizeInteractionSource,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = MINIMIZE_RESTORE_MIN_WIDTH_DP.dp,
+                            minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                        )
+                        .hoverFocusOutline(toggleMinimizeInteractionSource),
                 ) {
                     Text(
                         text = if (panel.minimized) "Restore" else "Minimize",
@@ -484,13 +578,20 @@ private fun WindowChromeBar(
                         fontWeight = FontWeight.Medium,
                     )
                 }
+                val closeInteractionSource = remember { MutableInteractionSource() }
                 Button(
                     onClick = { onClose(panel.windowId) },
+                    interactionSource = closeInteractionSource,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ),
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                            minHeight = HoverFocusAffordance.RECOMMENDED_TARGET_DP.dp,
+                        )
+                        .hoverFocusOutline(closeInteractionSource),
                 ) {
                     Text("×", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
@@ -524,6 +625,30 @@ private fun StallIndicator(cause: StallCause?) {
     }
 }
 
+/**
+ * Draws the shared hover/focus affordance: a border in the mid grey
+ * [HoverFocusAffordance.OUTLINE_COLOR_ARGB] that appears while
+ * [interactionSource] reports hovered or focused, using every button's
+ * shared pill shape ([ButtonDefaults.shape]) so the outline traces the
+ * control it surrounds. One colour for every control: the grey is tuned to
+ * clear 3:1 against both the dark panel surface and the light primary fill
+ * (see the constant), because a ring that matches either neighbour
+ * disappears against it.
+ * See [HoverFocusAffordance] for why a hand-ray or controller pointer drives
+ * this with no XR-specific input plumbing: eye-tracking hover is drawn by
+ * the system instead and withheld from the app for privacy.
+ */
+@Composable
+private fun Modifier.hoverFocusOutline(interactionSource: MutableInteractionSource): Modifier {
+    val isHovered: Boolean by interactionSource.collectIsHoveredAsState()
+    val isFocused: Boolean by interactionSource.collectIsFocusedAsState()
+    return if (HoverFocusAffordance.isActive(isHovered, isFocused)) {
+        border(HoverFocusAffordance.BORDER_WIDTH_DP.dp, Color(HoverFocusAffordance.OUTLINE_COLOR_ARGB), ButtonDefaults.shape)
+    } else {
+        this
+    }
+}
+
 private const val METERS_TO_DP: Float = 1000f
 private val DRAWER_HORIZONTAL_OFFSET_METERS: Float = DrawerPlacement.horizontalOffsetMeters(
     DrawerPlacement.DEFAULT_DISTANCE_METERS,
@@ -536,8 +661,16 @@ private val DRAWER_DEPTH_OFFSET_METERS: Float = DrawerPlacement.depthOffsetMeter
 private val DRAWER_FACING_YAW_DEGREES: Float = DrawerPlacement.facingYawDegrees(
     DrawerPlacement.DEFAULT_LEFTWARD_BEARING_DEGREES,
 )
-private const val CHROME_HEIGHT_DP: Float = 96f
 private const val CHROME_MIN_WIDTH_DP: Float = 460f
 private const val MINIMIZED_WIDTH_METERS: Float = 0.3f
 private const val GHOSTED_ALPHA: Float = 0.4f
+
+// Wide button minimum widths. Height is unified to
+// HoverFocusAffordance.RECOMMENDED_TARGET_DP for every control, wide or
+// square, so hand-ray/controller pointing meets the same vertical target
+// everywhere in the drawer and chrome bar rather than alternating between
+// 48dp and 56dp row to row.
+private const val EXIT_IMMERSIVE_MIN_WIDTH_DP: Float = 140f
+private const val TEXT_BUTTON_MIN_WIDTH_DP: Float = 84f
+private const val MINIMIZE_RESTORE_MIN_WIDTH_DP: Float = 100f
 
