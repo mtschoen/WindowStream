@@ -148,10 +148,13 @@ Below is the durable ground truth and software-level end-to-end latency baseline
   - **p50 (Median)**: **17 ms** (~1 frame at 60 fps / ~2.8 frames at 165 Hz)
   - **p95**: **34 ms**
   - **Steady-State Range**: 12–17 ms
-- **Windowed (2D Home Space panel on Galaxy XR, measured 2026-08-30)**: p0 **17 ms**, p50 **33 ms**, p95 **50 ms** - about one extra vsync over
-  immersive: the in-app `convert` -> `present` pipeline was identical (p50 27 ms), so the difference is the SurfaceFlinger + XR compositor hop that
-  only the camera sees. This is the number behind the 2D-by-default / immersive-on-demand split. Caveat: that run's source was a 59.9 fps
-  3072x1728 Chrome window and WGC delivered a flat 35 fps, so re-measure both modes back to back before treating the delta as exact.
+- **Windowed vs immersive, back to back (Galaxy XR, measured 2026-09-02 on the same 165 Hz latency-clock source, WGC at 55 fps)**:
+  2D Home Space panel p0 **18 ms**, p50 **48 ms**, p95 **97 ms**; immersive Full Space p0 **6 ms**, p50 **24 ms**, p95 **73 ms**. The in-app
+  `convert` -> `present` pipeline is the same in both (immersive p50 20 ms), so the roughly 24 ms gap is the SurfaceFlinger + XR compositor hop
+  that only the camera sees. This is the number behind the 2D-by-default / immersive-on-demand split. Methodology notes: pass the clock page's
+  RENDER fps to `analyze-latency-video.py --clock-rate` (read it off the `-frame.jpg`; 60 vs 165 changes every number 2.75x), filter OCR misreads
+  (implausible deltas) before quoting percentiles, and remember that a 165 Hz counter sampled by a 55 fps capture adds about 9 ms of apparent
+  latency that is not in the pipeline. The 2026-08-30 windowed run (p50 33 ms on a 60 Hz source) is not directly comparable for that reason.
 - **Software-Level End-to-End Latency** (`convert` to `present` timestamps):
   - **p0 (Min)**: **12 ms** (≈2 frames at 165 Hz)
   - **p50 (Median)**: **24 ms** (4 frames at 165 Hz; improved from 28 ms after UDP transport fix, 2026-05-28)
