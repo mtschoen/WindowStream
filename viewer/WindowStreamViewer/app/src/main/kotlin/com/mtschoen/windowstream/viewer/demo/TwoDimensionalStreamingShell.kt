@@ -7,8 +7,11 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
+import android.util.StateSet
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -34,6 +37,7 @@ import com.mtschoen.windowstream.viewer.control.WindowDescriptor
 import com.mtschoen.windowstream.viewer.observability.Diagnostics
 import com.mtschoen.windowstream.viewer.observability.PipelineEvent
 import com.mtschoen.windowstream.viewer.observability.StreamRowState
+import com.mtschoen.windowstream.viewer.xr.HoverFocusAffordance
 
 /**
  * Encapsulates the 2D View-based streaming presentation: tab bar, surface container,
@@ -58,6 +62,7 @@ class TwoDimensionalStreamingShell(
         val streamId: Int,
         val surfaceView: SurfaceView,
         val tabView: LinearLayout,
+        val tabButton: TextView,
     )
 
     private val panels: MutableList<PanelState> = mutableListOf()
@@ -86,7 +91,7 @@ class TwoDimensionalStreamingShell(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val tabBarHeightPx = dpToPx(TAB_BAR_HEIGHT_DP)
+        val tabBarHeightPixels = dpToPx(HoverFocusAffordance.RECOMMENDED_TARGET_DP)
 
         connectionStatusChip = TextView(context).apply {
             text = "⬤ …"
@@ -97,10 +102,8 @@ class TwoDimensionalStreamingShell(
             maxWidth = dpToPx(CONNECTION_CHIP_MAXIMUM_WIDTH_DP)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyTabTargetSize(this)
+            layoutParams = createTabControlLayoutParams()
         }
 
         val drawerToggle = TextView(context).apply {
@@ -110,12 +113,8 @@ class TwoDimensionalStreamingShell(
             setPadding(dpToPx(10), 0, dpToPx(8), 0)
             gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
             setOnClickListener { drawerOverlay.toggle() }
         }
 
@@ -126,12 +125,8 @@ class TwoDimensionalStreamingShell(
             setPadding(dpToPx(8), 0, dpToPx(6), 0)
             gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
             setOnClickListener { drawerOverlay.show() }
         }
 
@@ -142,12 +137,8 @@ class TwoDimensionalStreamingShell(
             setPadding(dpToPx(4), 0, dpToPx(4), 0)
             gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
             setOnClickListener { toggleSoftKeyboard() }
         }
 
@@ -158,12 +149,8 @@ class TwoDimensionalStreamingShell(
             setPadding(dpToPx(4), 0, dpToPx(8), 0)
             gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
             setOnClickListener { observabilityOverlay.toggle() }
         }
 
@@ -174,12 +161,8 @@ class TwoDimensionalStreamingShell(
             setPadding(dpToPx(4), 0, dpToPx(10), 0)
             gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT,
-            )
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
             setOnClickListener { onToggleImmersiveRequested() }
         }
 
@@ -190,7 +173,7 @@ class TwoDimensionalStreamingShell(
             addView(drawerToggle)
             addView(HorizontalScrollView(context).apply {
                 addView(tabBar)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                layoutParams = createTabControlLayoutParams(width = 0, weight = 1f)
             })
             addView(addButton)
             addView(keyboardToggle)
@@ -200,7 +183,7 @@ class TwoDimensionalStreamingShell(
             }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                tabBarHeightPx,
+                tabBarHeightPixels,
                 Gravity.TOP,
             )
         }
@@ -228,7 +211,7 @@ class TwoDimensionalStreamingShell(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP,
-            ).also { it.topMargin = tabBarHeightPx }
+            ).also { it.topMargin = tabBarHeightPixels }
         }
 
         inputProxyView = InputProxyView(context).apply {
@@ -290,7 +273,7 @@ class TwoDimensionalStreamingShell(
         if (panels.any { it.windowId == windowId }) return
         val index = panels.size
         val surfaceView = createPanelSurfaceView(windowId)
-        val tabView = createTabView(index, windowId, title)
+        val (tabView, tabButton) = createTabView(index, windowId, title)
         surfaceContainer.addView(surfaceView)
         tabBar.addView(tabView)
 
@@ -299,6 +282,7 @@ class TwoDimensionalStreamingShell(
             streamId = streamId,
             surfaceView = surfaceView,
             tabView = tabView,
+            tabButton = tabButton,
         ))
 
         if (panels.size == 1) {
@@ -370,7 +354,7 @@ class TwoDimensionalStreamingShell(
                 val label = descriptor.title.ifBlank { descriptor.processName }
                 if (label.length > MAX_TAB_LABEL_LENGTH) label.take(MAX_TAB_LABEL_LENGTH) + "…" else label
             } ?: "Window ${index + 1}"
-            (panel.tabView.getChildAt(0) as? TextView)?.text = title
+            panel.tabButton.text = title
         }
     }
 
@@ -430,11 +414,11 @@ class TwoDimensionalStreamingShell(
     private fun createPanelSurfaceView(windowId: ULong): SurfaceView =
         SurfaceView(context).apply {
             retainPanelSurfaceWhileAttached(this, Build.VERSION.SDK_INT)
-            val tabBarHeightPx = dpToPx(TAB_BAR_HEIGHT_DP)
+            val tabBarHeightPixels = dpToPx(HoverFocusAffordance.RECOMMENDED_TARGET_DP)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
-            ).also { it.topMargin = tabBarHeightPx }
+            ).also { it.topMargin = tabBarHeightPixels }
             visibility = View.VISIBLE
             holder.addCallback(createSurfaceCallback(windowId))
             setOnTouchListener { view, event ->
@@ -463,60 +447,68 @@ class TwoDimensionalStreamingShell(
             }
         }
 
-    private fun createTabView(index: Int, windowId: ULong, initialTitle: String): LinearLayout {
-        val titleLabel = TextView(context).apply {
+    private fun createTabView(
+        index: Int,
+        windowId: ULong,
+        initialTitle: String,
+    ): Pair<LinearLayout, TextView> {
+        val tabButton = TextView(context).apply {
             text = if (initialTitle.length > MAX_TAB_LABEL_LENGTH) initialTitle.take(MAX_TAB_LABEL_LENGTH) + "…" else initialTitle
             setTextColor(Color.WHITE)
             textSize = 13f
             maxLines = 1
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpToPx(12), 0, dpToPx(12), 0)
+            isClickable = true
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams()
+            setOnClickListener {
+                val panelIndex = panels.indexOfFirst { it.windowId == windowId }
+                if (panelIndex >= 0) switchToPanel(panelIndex)
+            }
         }
 
         val closeButton = TextView(context).apply {
             text = "×"
             setTextColor(Color.rgb(200, 100, 100))
             textSize = 18f
-            setPadding(dpToPx(4), 0, dpToPx(2), 0)
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             isClickable = true
-            isFocusable = true
+            applyInteractiveTabControlAffordance(this)
+            layoutParams = createTabControlLayoutParams(
+                width = dpToPx(HoverFocusAffordance.RECOMMENDED_TARGET_DP),
+            )
             setOnClickListener { onWindowCloseRequested(windowId) }
         }
 
-        return LinearLayout(context).apply {
+        val tabContainer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dpToPx(8), 0, dpToPx(4), 0)
             gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            foreground = createRippleDrawable()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.MATCH_PARENT,
             )
-            addView(titleLabel)
+            addView(tabButton)
             addView(closeButton)
-            setOnClickListener {
-                val panelIndex = panels.indexOfFirst { it.windowId == windowId }
-                if (panelIndex >= 0) switchToPanel(panelIndex)
-            }
         }
+
+        return Pair(tabContainer, tabButton)
     }
 
     private fun updateTabHighlights() {
         panels.forEachIndexed { index, panel ->
             val targetColor = if (index == activeIndex) TAB_ACTIVE_COLOR else TAB_INACTIVE_COLOR
-            val currentColor = panel.tabView.tag as? Int ?: TAB_INACTIVE_COLOR
+            val currentColor = panel.tabButton.tag as? Int ?: TAB_INACTIVE_COLOR
             if (currentColor != targetColor) {
                 ValueAnimator.ofObject(ArgbEvaluator(), currentColor, targetColor).apply {
                     duration = TAB_ANIMATION_DURATION_MILLISECONDS
                     addUpdateListener { animator ->
                         val color = animator.animatedValue as Int
-                        panel.tabView.setBackgroundColor(color)
+                        panel.tabButton.setBackgroundColor(color)
                     }
                     start()
                 }
-                panel.tabView.tag = targetColor
+                panel.tabButton.tag = targetColor
             }
         }
     }
@@ -605,9 +597,64 @@ class TwoDimensionalStreamingShell(
         inputPreviewTextView.text = current.substring(0, (current.length - count).coerceAtLeast(0))
     }
 
-    private fun dpToPx(dp: Int): Int =
+    private fun createTabControlLayoutParams(
+        width: Int = LinearLayout.LayoutParams.WRAP_CONTENT,
+        weight: Float = 0f,
+    ): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            width,
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            weight,
+        ).also { layoutParameters ->
+            layoutParameters.marginEnd = dpToPx(HoverFocusAffordance.RECOMMENDED_SPACING_DP)
+        }
+
+    private fun applyTabTargetSize(view: View) {
+        val targetPixels = dpToPx(HoverFocusAffordance.RECOMMENDED_TARGET_DP)
+        view.minimumWidth = targetPixels
+        view.minimumHeight = targetPixels
+    }
+
+    private fun applyInteractiveTabControlAffordance(view: View) {
+        applyTabTargetSize(view)
+        view.isFocusable = true
+        view.foreground = createHoverFocusRippleDrawable()
+    }
+
+    private fun createHoverFocusRippleDrawable(): StateListDrawable =
+        StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_hovered),
+                createOutlinedRippleDrawable(),
+            )
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                createOutlinedRippleDrawable(),
+            )
+            addState(StateSet.WILD_CARD, createRippleDrawable())
+        }
+
+    private fun createOutlinedRippleDrawable(): LayerDrawable =
+        LayerDrawable(
+            arrayOf(
+                createRippleDrawable(),
+                GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke(
+                        dpToPx(HoverFocusAffordance.BORDER_WIDTH_DP),
+                        HoverFocusAffordance.OUTLINE_COLOR_ARGB.toInt(),
+                    )
+                },
+            ),
+        )
+
+    private fun dpToPx(dp: Int): Int = dpToPx(dp.toFloat())
+
+    private fun dpToPx(dp: Float): Int =
         TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), context.resources.displayMetrics
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp,
+            context.resources.displayMetrics,
         ).toInt()
 
     private fun createRippleDrawable(): RippleDrawable =
@@ -618,7 +665,6 @@ class TwoDimensionalStreamingShell(
         )
 
     companion object {
-        private const val TAB_BAR_HEIGHT_DP = 40
         private const val MAX_TAB_LABEL_LENGTH = 25
         private const val PREVIEW_MAX_CHARS = 80
         private const val CONNECTION_CHIP_MAXIMUM_WIDTH_DP = 150

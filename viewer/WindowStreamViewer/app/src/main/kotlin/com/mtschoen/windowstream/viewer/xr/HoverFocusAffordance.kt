@@ -2,10 +2,11 @@ package com.mtschoen.windowstream.viewer.xr
 
 /**
  * Pure decision logic and sizing constants for the explicit hover/focus
- * affordance drawn on every interactive control in the spatial window
- * manager scene (chrome bar and drawer). Kept outside the Compose layer so
- * it is unit-testable; `SpatialWindowManagerScene.kt`, like the rest of the
- * Compose-for-XR layer, is excluded from the coverage gate.
+ * affordance drawn on every interactive control in both the spatial window
+ * manager scene (chrome bar and drawer) and the View-based Home Space shell.
+ * Kept outside the UI presentation layers so it is unit-testable;
+ * `SpatialWindowManagerScene.kt` and `TwoDimensionalStreamingShell.kt`, like
+ * the rest of the UI presentation layer, are excluded from the coverage gate.
  *
  * Android XR's eye-tracking hover state is drawn by the system and withheld
  * from the application for privacy (see the "Hover and focus states"
@@ -23,9 +24,12 @@ object HoverFocusAffordance {
     /**
      * Recommended interaction target size, in dp, per the XR visual design
      * guide's "56dp x 56dp or larger" recommendation. Applied as the minimum
-     * width and height of every interactive control in the scene.
+     * width and height of every interactive control in both presentations.
      */
     const val RECOMMENDED_TARGET_DP: Float = 56f
+
+    /** Minimum space, in dp, between neighbouring interaction targets. */
+    const val RECOMMENDED_SPACING_DP: Float = 8f
 
     /** Width, in dp, of the outline drawn around a hovered or focused control. */
     const val BORDER_WIDTH_DP: Float = 2f

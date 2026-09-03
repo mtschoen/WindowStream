@@ -27,8 +27,17 @@ class HoverFocusAffordanceTest {
     }
 
     @Test
-    fun `sizing constants match xr guidance`() {
+    fun `recommended target matches xr guidance`() {
         assertEquals(56f, HoverFocusAffordance.RECOMMENDED_TARGET_DP)
+    }
+
+    @Test
+    fun `recommended spacing keeps neighbouring targets distinct`() {
+        assertEquals(8f, HoverFocusAffordance.RECOMMENDED_SPACING_DP)
+    }
+
+    @Test
+    fun `border width remains visible without consuming the target`() {
         assertEquals(2f, HoverFocusAffordance.BORDER_WIDTH_DP)
     }
 
