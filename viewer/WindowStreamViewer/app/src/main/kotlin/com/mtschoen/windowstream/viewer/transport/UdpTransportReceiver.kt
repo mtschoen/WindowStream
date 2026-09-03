@@ -1,5 +1,7 @@
 package com.mtschoen.windowstream.viewer.transport
 
+import com.mtschoen.windowstream.viewer.observability.Diagnostics
+import com.mtschoen.windowstream.viewer.observability.PipelineEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,12 +22,12 @@ class UdpTransportReceiver(
     private val emissionCapacity: Int = 1,
     private val socketFactory: (InetSocketAddress) -> DatagramSocket = { address ->
         DatagramSocket(address).also { it.receiveBufferSize = 2 * 1024 * 1024 }
-    }
+    },
+    private val reassembler: FragmentReassembler = FragmentReassembler(),
 ) {
     private var socket: DatagramSocket? = null
     private var receiveJob: Job? = null
     private var evictionJob: Job? = null
-    private val reassembler = FragmentReassembler()
 
     val boundPort: Int get() = socket?.localPort ?: error("socket not bound")
 
@@ -64,7 +66,11 @@ class UdpTransportReceiver(
 
         evictionJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                reassembler.evictTimedOut()
+                try {
+                    reassembler.evictTimedOut()
+                } catch (throwable: Throwable) {
+                    Diagnostics.report(PipelineEvent.UdpReceiverFailed(throwable))
+                }
                 kotlinx.coroutines.delay(100)
             }
         }

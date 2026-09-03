@@ -34,6 +34,11 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun `report on ERROR event with UdpReceiverFailed completes`() {
+        Diagnostics.report(PipelineEvent.UdpReceiverFailed(RuntimeException("eviction")))
+    }
+
+    @Test
     fun `throwableOf returns cause for TcpConnectFailed`() {
         val cause = RuntimeException("refused")
         assertSame(cause, Diagnostics.throwableOf(PipelineEvent.TcpConnectFailed("h", 1, cause)))
@@ -43,6 +48,12 @@ class DiagnosticsTest {
     fun `throwableOf returns cause for DecoderFailed`() {
         val cause = RuntimeException("codec")
         assertSame(cause, Diagnostics.throwableOf(PipelineEvent.DecoderFailed(1, cause)))
+    }
+
+    @Test
+    fun `throwableOf returns cause for UdpReceiverFailed`() {
+        val cause = RuntimeException("eviction")
+        assertSame(cause, Diagnostics.throwableOf(PipelineEvent.UdpReceiverFailed(cause)))
     }
 
     @Test
@@ -102,5 +113,6 @@ class DiagnosticsTest {
         Diagnostics.report(PipelineEvent.ReconnectScheduled(attemptNumber = 2, delayMs = 2_000L))
         Diagnostics.report(PipelineEvent.Reconnected(hostname = "chonkers"))
         Diagnostics.report(PipelineEvent.WindowsReopened(reopenedCount = 2, missingCount = 1))
+        Diagnostics.report(PipelineEvent.UdpReceiverFailed(RuntimeException("eviction")))
     }
 }

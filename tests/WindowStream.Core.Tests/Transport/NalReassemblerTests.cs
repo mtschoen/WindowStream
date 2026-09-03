@@ -178,5 +178,33 @@ public sealed class NalReassemblerTests
             Assert.Equal((byte)(i % 251), result.Value.NalUnit[i]);
         }
     }
+
+    sealed class CallbackClock(Func<DateTimeOffset> currentTime) : IClock
+    {
+        public DateTimeOffset UtcNow => currentTime();
+    }
+
+    [Fact]
+    public void OfferAndPurgeExpiredHoldSharedMonitorWhileConsultingClock()
+    {
+        NalReassembler? reassembler = null;
+        List<bool> monitorOwnership = new();
+        CallbackClock clock = new(() =>
+        {
+            var monitorField = typeof(NalReassembler).GetField(
+                "_synchronizationMonitor",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var monitor = monitorField!.GetValue(reassembler!);
+            monitorOwnership.Add(Monitor.IsEntered(monitor!));
+            return DateTimeOffset.UnixEpoch;
+        });
+        reassembler = new NalReassembler(clock, TimeSpan.FromMilliseconds(500));
+        PacketHeader partial = new(1, 700, 0, PacketFlags.None, 0, 2);
+
+        Assert.Null(reassembler.Offer(partial, new byte[] { 1 }));
+        Assert.Equal(0, reassembler.PurgeExpired());
+
+        Assert.Equal(new[] { true, true }, monitorOwnership);
+    }
 }
 

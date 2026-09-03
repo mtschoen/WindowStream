@@ -7,6 +7,7 @@ public sealed class NalReassembler
     readonly IClock _clock;
     readonly TimeSpan _reassemblyTimeout;
     readonly Dictionary<(uint StreamId, uint Sequence), FragmentBuffer> _buffers = new();
+    readonly object _synchronizationMonitor = new();
 
     public NalReassembler(IClock clock, TimeSpan reassemblyTimeout)
     {
@@ -21,64 +22,66 @@ public sealed class NalReassembler
 
     public ReassembledNalUnit? Offer(PacketHeader header, byte[] payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
-        if (payload.Length > PacketHeader.MaximumPayloadByteLength)
+        lock (_synchronizationMonitor)
         {
-            throw new ArgumentException(
-                $"payload {payload.Length} bytes exceeds maximum {PacketHeader.MaximumPayloadByteLength}",
-                nameof(payload));
-        }
+            ArgumentNullException.ThrowIfNull(payload);
+            if (payload.Length > PacketHeader.MaximumPayloadByteLength)
+            {
+                throw new ArgumentException(
+                    $"payload {payload.Length} bytes exceeds maximum {PacketHeader.MaximumPayloadByteLength}",
+                    nameof(payload));
+            }
 
-        var key = (header.StreamId, header.Sequence);
-        var now = _clock.UtcNow;
+            var key = (header.StreamId, header.Sequence);
+            var now = _clock.UtcNow;
+            if (!_buffers.TryGetValue(key, out var buffer))
+            {
+                buffer = new FragmentBuffer(
+                    header.FragmentTotal,
+                    header.IsIdrFrame,
+                    header.PresentationTimestampMicroseconds,
+                    now);
+                _buffers[key] = buffer;
+            }
+            else if (now - buffer.FirstSeenAt > _reassemblyTimeout)
+            {
+                return null;
+            }
 
-        if (!_buffers.TryGetValue(key, out var buffer))
-        {
-            buffer = new FragmentBuffer(header.FragmentTotal, header.IsIdrFrame, header.PresentationTimestampMicroseconds, now);
-            _buffers[key] = buffer;
-        }
-        else if (now - buffer.FirstSeenAt > _reassemblyTimeout)
-        {
-            // Previous partial assembly expired — discard the late fragment without creating a new buffer.
-            // PurgeExpired() will clean up the stale buffer on the next sweep.
-            return null;
-        }
+            if (!buffer.AddFragment(header.FragmentIndex, payload) || !buffer.IsComplete)
+            {
+                return null;
+            }
 
-        if (!buffer.AddFragment(header.FragmentIndex, payload))
-        {
-            return null;  // duplicate fragment index
+            _buffers.Remove(key);
+            return new ReassembledNalUnit(
+                StreamId: header.StreamId,
+                Sequence: header.Sequence,
+                PresentationTimestampMicroseconds: buffer.PresentationTimestampMicroseconds,
+                IsIdrFrame: buffer.IsIdrFrame,
+                NalUnit: buffer.Concatenate());
         }
-
-        if (!buffer.IsComplete)
-        {
-            return null;
-        }
-
-        _buffers.Remove(key);
-        return new ReassembledNalUnit(
-            StreamId: header.StreamId,
-            Sequence: header.Sequence,
-            PresentationTimestampMicroseconds: buffer.PresentationTimestampMicroseconds,
-            IsIdrFrame: buffer.IsIdrFrame,
-            NalUnit: buffer.Concatenate());
     }
 
     public int PurgeExpired()
     {
-        var now = _clock.UtcNow;
-        List<(uint StreamId, uint Sequence)> expiredKeys = new();
-        foreach (var entry in _buffers)
+        lock (_synchronizationMonitor)
         {
-            if (now - entry.Value.FirstSeenAt > _reassemblyTimeout)
+            var now = _clock.UtcNow;
+            List<(uint StreamId, uint Sequence)> expiredKeys = new();
+            foreach (var entry in _buffers)
             {
-                expiredKeys.Add(entry.Key);
+                if (now - entry.Value.FirstSeenAt > _reassemblyTimeout)
+                {
+                    expiredKeys.Add(entry.Key);
+                }
             }
+            foreach (var expiredKey in expiredKeys)
+            {
+                _buffers.Remove(expiredKey);
+            }
+            return expiredKeys.Count;
         }
-        foreach (var expiredKey in expiredKeys)
-        {
-            _buffers.Remove(expiredKey);
-        }
-        return expiredKeys.Count;
     }
 
     sealed class FragmentBuffer

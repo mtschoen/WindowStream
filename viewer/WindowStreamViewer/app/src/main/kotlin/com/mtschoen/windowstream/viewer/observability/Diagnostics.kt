@@ -38,6 +38,7 @@ object Diagnostics {
     internal fun throwableOf(event: PipelineEvent): Throwable? = when (event) {
         is PipelineEvent.TcpConnectFailed -> event.cause
         is PipelineEvent.DecoderFailed -> event.cause
+        is PipelineEvent.UdpReceiverFailed -> event.cause
         is PipelineEvent.DecoderStartFailed -> event.cause
         else -> null
     }

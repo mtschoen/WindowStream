@@ -50,6 +50,7 @@ sealed class PipelineEvent(val severity: Severity, val streamId: Int?) {
     data class UdpBound(val port: Int) : PipelineEvent(Severity.INFO, null)
     data class UdpFirstPacketReceived(val sid: Int, val delayMs: Long) : PipelineEvent(Severity.INFO, sid)
     data class UdpStalled(val sid: Int, val gapMs: Long) : PipelineEvent(Severity.WARNING, sid)
+    data class UdpReceiverFailed(val cause: Throwable) : PipelineEvent(Severity.ERROR, null)
 
     data class DecoderStarting(val sid: Int, val width: Int, val height: Int) : PipelineEvent(Severity.INFO, sid)
     data class DecoderStarted(val sid: Int) : PipelineEvent(Severity.INFO, sid)

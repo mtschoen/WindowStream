@@ -72,6 +72,11 @@ symbols are exported.
   exclude `WS_EX_TOOLWINDOW`, windows with neither `WS_CAPTION` nor `WS_EX_APPWINDOW`, owned `WS_POPUP` windows, and client areas below 64x64
   physical pixels. The minimum-size gate deliberately uses `GetClientRect`; the `WindowInformation` dimensions sent to viewers remain the outer
   `GetWindowRect` dimensions. Keep the fake-window rejection matrix in `WindowEnumeratorTests` synchronized with these rules.
+- **Fragment reassembly concurrency and eviction resilience.** Both `FragmentReassembler` (Kotlin viewer) and `NalReassembler` (C# server)
+  are accessed concurrently by incoming packet ingestion and periodic timeout-eviction sweeps. All mutable state operations (`offer` and
+  `evictTimedOut` in Kotlin; `Offer` and `PurgeExpired` in C#) must execute under a dedicated synchronization monitor to prevent
+  `ConcurrentModificationException` during collection traversal. In addition, `UdpTransportReceiver` guards periodic eviction passes so any
+  unexpected reassembler exception reports `PipelineEvent.UdpReceiverFailed` via `Diagnostics` rather than terminating the background eviction loop.
 
 ### Open future work
 

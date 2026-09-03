@@ -3,13 +3,17 @@ package com.mtschoen.windowstream.viewer.transport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import timber.log.Timber
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -261,5 +265,41 @@ class UdpTransportReceiverTest {
         receiver.start(scope)
         // close() calls runCatching { socket?.close() } — exception must not propagate.
         receiver.close()
+    }
+
+    @Test
+    fun `eviction failure is diagnosed and the eviction loop continues`() = runBlocking {
+        val diagnosedCause = CompletableDeferred<Throwable>()
+        val secondEviction = CompletableDeferred<Unit>()
+        val expected = IllegalStateException("eviction failed")
+        var calls = 0
+        val reassembler = FragmentReassembler {
+            calls += 1
+            if (calls == 1) throw expected
+            secondEviction.complete(Unit)
+            0L
+        }
+        val tree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, throwable: Throwable?) {
+                if (tag == "Pipeline" && throwable != null) diagnosedCause.complete(throwable)
+            }
+        }
+        Timber.plant(tree)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val receiver = UdpTransportReceiver(
+            bindAddress = InetAddress.getLoopbackAddress(),
+            requestedPort = 0,
+            reassembler = reassembler,
+        )
+
+        try {
+            receiver.start(scope)
+            assertSame(expected, withTimeout(5.seconds) { diagnosedCause.await() })
+            withTimeout(5.seconds) { secondEviction.await() }
+        } finally {
+            receiver.close()
+            scope.cancel()
+            Timber.uproot(tree)
+        }
     }
 }

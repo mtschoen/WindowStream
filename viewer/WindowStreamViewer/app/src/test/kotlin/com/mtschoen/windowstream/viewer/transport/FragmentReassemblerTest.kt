@@ -243,6 +243,25 @@ class FragmentReassemblerTest {
         val packet = makePacket(1, 999, 0, 0, 0, 65535, byteArrayOf(42))
         assertNull(reassembler.offer(PacketHeader.parse(packet, packet.size)))
     }
+
+    @Test
+    fun `offer and eviction hold the shared monitor while consulting the clock`() {
+        val monitorOwnership = mutableListOf<Boolean>()
+        lateinit var reassembler: FragmentReassembler
+        reassembler = FragmentReassembler(timeoutMilliseconds = 500) {
+            val monitorField = FragmentReassembler::class.java.getDeclaredField("synchronizationMonitor")
+            monitorField.isAccessible = true
+            val monitor = monitorField.get(reassembler)
+            monitorOwnership += Thread.holdsLock(monitor)
+            0L
+        }
+        val partialPacket = makePacket(1, 700, 0, 0, 0, 2, byteArrayOf(1))
+
+        assertNull(reassembler.offer(PacketHeader.parse(partialPacket, partialPacket.size)))
+        assertEquals(emptyList<Long>(), reassembler.evictTimedOut())
+
+        assertEquals(listOf(true, true), monitorOwnership)
+    }
 }
 
 

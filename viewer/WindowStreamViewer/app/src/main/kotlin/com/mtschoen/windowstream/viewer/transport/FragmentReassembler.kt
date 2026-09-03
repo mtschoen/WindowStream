@@ -16,11 +16,12 @@ class FragmentReassembler(
     )
 
     private val partialsByKey: MutableMap<Long, PartialFrame> = LinkedHashMap()
+    private val synchronizationMonitor = Any()
 
     private fun keyFor(streamId: Int, sequence: Long): Long =
         (streamId.toLong() shl 32) or (sequence and 0xFFFF_FFFFL)
 
-    fun offer(header: PacketHeader): EncodedFrame? {
+    fun offer(header: PacketHeader): EncodedFrame? = synchronized(synchronizationMonitor) {
         val key: Long = keyFor(header.streamId, header.sequence)
         var partial: PartialFrame? = partialsByKey[key]
         if (partial == null) {
@@ -37,18 +38,18 @@ class FragmentReassembler(
                 createdAtMilliseconds = currentTimeMilliseconds()
             ).also { partialsByKey[key] = it }
         } else if (partial.fragmentTotal != header.fragmentTotal) {
-            return null
+            return@synchronized null
         }
 
         if (partial.fragments.containsKey(header.fragmentIndex)) {
-            return null
+            return@synchronized null
         }
         val payloadCopy = ByteArray(header.payloadLength)
         header.copyPayloadInto(payloadCopy, 0)
         partial.fragments[header.fragmentIndex] = payloadCopy
         if (header.isIdrFrame) partial.isIdrFrame = true
 
-        if (partial.fragments.size < partial.fragmentTotal) return null
+        if (partial.fragments.size < partial.fragmentTotal) return@synchronized null
 
         partialsByKey.remove(key)
         val totalLength: Int = partial.fragments.values.sumOf { it.size }
@@ -59,7 +60,7 @@ class FragmentReassembler(
             System.arraycopy(bytes, 0, combined, writeOffset, bytes.size)
             writeOffset += bytes.size
         }
-        return EncodedFrame(
+        EncodedFrame(
             streamId = partial.streamId,
             sequence = partial.sequence,
             presentationTimestampMicroseconds = partial.presentationTimestampMicroseconds,
@@ -68,7 +69,7 @@ class FragmentReassembler(
         )
     }
 
-    fun evictTimedOut(): List<Long> {
+    fun evictTimedOut(): List<Long> = synchronized(synchronizationMonitor) {
         val now: Long = currentTimeMilliseconds()
         val evictedSequences: MutableList<Long> = mutableListOf()
         val iterator = partialsByKey.entries.iterator()
@@ -79,7 +80,7 @@ class FragmentReassembler(
                 iterator.remove()
             }
         }
-        return evictedSequences
+        evictedSequences
     }
 
     companion object {
