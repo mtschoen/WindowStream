@@ -294,8 +294,12 @@ Minimize pauses the stream and shrinks the panel (surface stays mounted); resize
 the Compose-for-XR scene and `TwoDimensionalStreamingShell` the 2D views (both coverage-excluded). Jetpack XR `1.0.0-alpha13`.
 **HMD-verified 2026-08-30** (Galaxy XR: launch as 2D window, connect, open a window, toggle into Full Space and back with one control connection
 and no stream restart; logcat shows `SurfaceDestroyed`/`SurfaceCreated` and one decoder cycle at each switch). The multi-panel spatial window
-manager itself was HMD-verified 2026-05-29 (2 windows streaming concurrently). Known: the immersive UI mis-taps easily
-([#32](https://gitea.fleet.sticktoitive.net/schoen/WindowStream/issues/32)).
+manager itself was HMD-verified 2026-05-29 (2 windows streaming concurrently). Every chrome and drawer control is a 56 dp target with a hover/focus outline (#32,
+HMD-verified 2026-09-02): the outline fires for the controller and hand ray only (gaze hover is system-drawn), and it is one mid grey,
+`HoverFocusAffordance.OUTLINE_COLOR_ARGB`, tuned to clear 3:1 against both the dark panel surface and the light primary fill, because
+a ring in either neighbour's colour vanished against it on-head; the unit test pins both ratios. Resize is still stepped shrink/grow
+buttons that ride on the chrome bar and jump away from the pointer; drag-to-resize is
+[#61](https://gitea.fleet.sticktoitive.net/schoen/WindowStream/issues/61).
 
 Force-stop any flavor with:
 
