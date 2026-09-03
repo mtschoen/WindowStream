@@ -1,9 +1,11 @@
 package com.mtschoen.windowstream.viewer.observability
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import timber.log.Timber
 
 class DiagnosticsTest {
 
@@ -41,6 +43,34 @@ class DiagnosticsTest {
     fun `throwableOf returns cause for DecoderFailed`() {
         val cause = RuntimeException("codec")
         assertSame(cause, Diagnostics.throwableOf(PipelineEvent.DecoderFailed(1, cause)))
+    }
+
+    @Test
+    fun `throwableOf returns cause for DecoderStartFailed`() {
+        val cause = IllegalArgumentException("BAD_VALUE")
+        assertSame(cause, Diagnostics.throwableOf(PipelineEvent.DecoderStartFailed(5, 58, 40, cause)))
+    }
+
+    @Test
+    fun `DecoderStartFailed payload includes dimensions and exception message`() {
+        var capturedPayload: Map<String, Any?> = emptyMap()
+        val captureTree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, throwable: Throwable?) {
+                capturedPayload = Diagnostics.currentPayload.get()?.toMap().orEmpty()
+            }
+        }
+        Timber.plant(captureTree)
+        try {
+            Diagnostics.report(
+                PipelineEvent.DecoderStartFailed(5, 58, 40, IllegalArgumentException("BAD_VALUE"))
+            )
+        } finally {
+            Timber.uproot(captureTree)
+        }
+
+        assertEquals(58, capturedPayload["width"])
+        assertEquals(40, capturedPayload["height"])
+        assertEquals("BAD_VALUE", capturedPayload["message"])
     }
 
     @Test

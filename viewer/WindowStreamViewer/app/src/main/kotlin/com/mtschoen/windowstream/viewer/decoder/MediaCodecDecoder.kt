@@ -99,6 +99,7 @@ class MediaCodecDecoder(
             Log.w("MediaCodecDecoder", "Falling back to default AVC decoder")
             MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         }
+        codec = newCodec
         newCodec.setCallback(object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(mediaCodec: MediaCodec, inputBufferIndex: Int) {
                 inputBufferIndexChannel.trySend(inputBufferIndex)
@@ -143,8 +144,8 @@ class MediaCodecDecoder(
             override fun onError(mediaCodec: MediaCodec, exception: MediaCodec.CodecException) {
                 Log.e("MediaCodecDecoder", "onError: ${exception.diagnosticInfo} errorCode=${exception.errorCode} isRecoverable=${exception.isRecoverable} isTransient=${exception.isTransient}")
                 isCodecAlive = false
-                // Async codec failure - the activity's synchronous try/catch around decoder.start()
-                // cannot observe this path, so we emit defense-in-depth here.
+                // Asynchronous codec failures cannot cross the synchronous DecoderStartAttempt
+                // boundary, so report them here as defense in depth.
                 reportFailureOnce(exception)
             }
             override fun onOutputFormatChanged(mediaCodec: MediaCodec, newFormat: MediaFormat) {
@@ -153,7 +154,6 @@ class MediaCodecDecoder(
         })
         newCodec.configure(mediaFormat, surface, null, 0)
         newCodec.start()
-        codec = newCodec
         isCodecAlive = true
 
         val stallMonitor = StallMonitor(

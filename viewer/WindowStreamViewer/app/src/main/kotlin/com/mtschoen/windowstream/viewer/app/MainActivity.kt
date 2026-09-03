@@ -37,6 +37,8 @@ import com.mtschoen.windowstream.viewer.control.MultiStreamControlClient
 import com.mtschoen.windowstream.viewer.control.MultiStreamControlConnection
 import com.mtschoen.windowstream.viewer.control.StreamLifecycleEvent
 import com.mtschoen.windowstream.viewer.control.WindowDescriptor
+import com.mtschoen.windowstream.viewer.decoder.DecoderStartAttempt
+import com.mtschoen.windowstream.viewer.decoder.DecoderStartResult
 import com.mtschoen.windowstream.viewer.decoder.MediaCodecDecoder
 import com.mtschoen.windowstream.viewer.decoder.SurfaceCreatedPlan
 import com.mtschoen.windowstream.viewer.decoder.SurfaceTransitionPlanner
@@ -731,9 +733,26 @@ open class MainActivity : ComponentActivity() {
             val frames: Flow<EncodedFrame> = multiplexer.flowFor(streamId)
             liveConnection.requestKeyframe(streamId)
             runtime.decoder = decoder
-            Diagnostics.report(PipelineEvent.DecoderStarting(streamId, width, height))
-            decoder.start(pipelineScope, frames, width, height)
-            Diagnostics.report(PipelineEvent.DecoderStarted(streamId))
+            val result = DecoderStartAttempt.run(
+                streamId = streamId,
+                width = width,
+                height = height,
+                reportEvent = Diagnostics::report,
+            ) {
+                decoder.start(pipelineScope, frames, width, height)
+            }
+            if (result is DecoderStartResult.Failed) {
+                activityScope.launch {
+                    runOnUiThread {
+                        twoDimensionalShell.removePanelByWindowId(windowId)
+                        windowManager.removePanel(windowId)
+                        twoDimensionalShell.updateCatalogue(windowCatalogue.value, windowManager.openWindowIds.value)
+                    }
+                    runCatching { liveConnection.closeStream(streamId) }
+                    teardownRuntime(windowId)
+                }
+                return
+            }
         } finally {
             runtime.endDecoderStart()
         }

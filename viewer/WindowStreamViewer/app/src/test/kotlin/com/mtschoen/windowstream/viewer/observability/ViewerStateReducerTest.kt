@@ -204,6 +204,26 @@ class ViewerStateReducerTest {
     }
 
     @Test
+    fun `DecoderStartFailed marks only matching decoder row Error`() {
+        val reducer = ViewerStateReducer()
+        reducer.apply(PipelineEvent.StreamOpened(5, 58, 40))
+        reducer.apply(PipelineEvent.StreamOpened(6, 1920, 1080))
+        reducer.apply(PipelineEvent.DecoderStarted(6))
+        reducer.apply(PipelineEvent.DecoderStartFailed(5, 58, 40, IllegalArgumentException("BAD_VALUE")))
+
+        assertEquals(StageStatus.Error, reducer.state.streams.getValue(5).decoder)
+        assertEquals("BAD_VALUE", reducer.state.streams.getValue(5).decoderError)
+        assertEquals(StageStatus.Ok, reducer.state.streams.getValue(6).decoder)
+    }
+
+    @Test
+    fun `DecoderStartFailed with no matching row is a no-op`() {
+        val reducer = ViewerStateReducer()
+        reducer.apply(PipelineEvent.DecoderStartFailed(sid = 99, width = 58, height = 40, cause = RuntimeException("x")))
+        assertTrue(reducer.state.streams.isEmpty())
+    }
+
+    @Test
     fun `FramesPresenting marks row Ok with fps`() {
         val reducer = ViewerStateReducer()
         reducer.apply(PipelineEvent.OpenStreamSent(7UL))

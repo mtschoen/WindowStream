@@ -208,6 +208,18 @@ class PipelineEventTest {
     }
 
     @Test
+    fun `DecoderStartFailed is ERROR and carries stream dimensions and cause`() {
+        val cause = IllegalArgumentException("BAD_VALUE")
+        val event = PipelineEvent.DecoderStartFailed(5, 58, 40, cause)
+
+        assertEquals(Severity.ERROR, event.severity)
+        assertEquals(5, event.streamId)
+        assertEquals(58, event.width)
+        assertEquals(40, event.height)
+        assertSame(cause, event.cause)
+    }
+
+    @Test
     fun `SurfaceCreated carries panelIndex`() {
         val event = PipelineEvent.SurfaceCreated(panelIndex = 0)
         assertEquals(Severity.INFO, event.severity)

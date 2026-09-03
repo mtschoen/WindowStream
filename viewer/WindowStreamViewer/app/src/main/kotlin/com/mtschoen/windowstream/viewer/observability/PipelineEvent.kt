@@ -53,6 +53,12 @@ sealed class PipelineEvent(val severity: Severity, val streamId: Int?) {
 
     data class DecoderStarting(val sid: Int, val width: Int, val height: Int) : PipelineEvent(Severity.INFO, sid)
     data class DecoderStarted(val sid: Int) : PipelineEvent(Severity.INFO, sid)
+    data class DecoderStartFailed(
+        val sid: Int,
+        val width: Int,
+        val height: Int,
+        val cause: Throwable,
+    ) : PipelineEvent(Severity.ERROR, sid)
     data class DecoderFailed(val sid: Int, val cause: Throwable) : PipelineEvent(Severity.ERROR, sid)
 
     data class SurfaceCreated(val panelIndex: Int) : PipelineEvent(Severity.INFO, null)

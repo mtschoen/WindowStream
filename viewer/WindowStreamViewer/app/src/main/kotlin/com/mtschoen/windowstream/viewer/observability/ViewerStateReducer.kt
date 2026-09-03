@@ -113,6 +113,13 @@ class ViewerStateReducer {
                 val row = state.streams[event.sid] ?: return
                 state.copy(streams = state.streams + (event.sid to row.copy(decoder = StageStatus.Ok)))
             }
+            is PipelineEvent.DecoderStartFailed -> {
+                val row = state.streams[event.sid] ?: return
+                state.copy(streams = state.streams + (event.sid to row.copy(
+                    decoder = StageStatus.Error,
+                    decoderError = event.cause.message,
+                )))
+            }
             is PipelineEvent.DecoderFailed -> {
                 val row = state.streams[event.sid] ?: return
                 state.copy(streams = state.streams + (event.sid to row.copy(
