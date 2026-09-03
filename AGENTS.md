@@ -367,10 +367,11 @@ coordinator is still running; that is always a bug, since a black screen is the 
 
 Two complementary detectors watch for source windows that stop producing frames:
 
-- **`SourceFrameMonitor`** (worker-side, primary): watches the real WGC frame cadence. Detects "never got frame 1" (startup grace expired) and "cadence
-  cliff" (frames were flowing, then a gap many multiples of the established interval). Emits `WorkerStatusFrame` over the worker pipe.
-- **`ChunkCadenceWatchdog`** (coordinator-side, safety net): watches chunk arrival on the pipe and fires only when the worker goes silent without
-  self-reporting (worker wedged/crashed). Suppressed while the worker has self-reported a stall.
+- **`SourceFrameMonitor`** (worker-side, primary): watches real WGC frame cadence after eight frames establish it. Its silence cliff is
+  `max(1000 ms, 3 * rolling-p90 frame interval)`, so recurring 2 to 3 s gaps from an irregular 1 Hz source remain healthy while a much longer silence
+  reports `SOURCE_STALLED`. A resume event reports the full interval from the last delivered frame through the returning frame.
+- **`ChunkCadenceWatchdog`** (coordinator-side, safety net): watches chunk arrival on the pipe with a 12 s fallback floor and is suppressed after the
+  worker self-reports a stall. If it detects a silent worker first, its resume event likewise reports the full last-chunk-to-returning-chunk interval.
 
 Both surface `PipelineEvent.SourceStalled` / `PipelineEvent.SourceResumed` through the `Diagnostics` facade, and send `STREAM_STALLED` /
 `STREAM_RESUMED` control messages to the viewer. The viewer banners the stall per-stream (portable) or per-panel (GXR). `StallCause` values:

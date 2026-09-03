@@ -11,7 +11,7 @@ public sealed record ChunkCadenceWatchdogOptions(
 {
     public static ChunkCadenceWatchdogOptions Default => new(
         StartupGraceMilliseconds: 2000,
-        SilentFloorMilliseconds: 3000);
+        SilentFloorMilliseconds: 12000);
 }
 
 // Coordinator-side per-stream detector. Pure state machine. Only knows "chunks stopped"; its
@@ -33,11 +33,17 @@ public sealed class ChunkCadenceWatchdog
     }
 
     public StallCause LastStallCause { get; private set; }
+    public long LastSilenceDurationMilliseconds { get; private set; }
 
     public void RecordChunk()
     {
+        var now = NowMilliseconds();
+        if (_sawChunk && _stalled)
+        {
+            LastSilenceDurationMilliseconds = now - _lastChunkTimestamp;
+        }
         _sawChunk = true;
-        _lastChunkTimestamp = NowMilliseconds();
+        _lastChunkTimestamp = now;
     }
 
     public void SetWorkerReportedStalled(bool stalled) => _suppressed = stalled;

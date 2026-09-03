@@ -47,7 +47,7 @@ public sealed class StreamRouterTests
     public async Task Chunk_frames_route_to_sink()
     {
         var sink = Channel.CreateUnbounded<TaggedChunk>();
-        var router = new StreamRouter(sink, (_, _) => { }, (_, _) => { }, _ => { }, new FakeTimeProvider());
+        var router = new StreamRouter(sink, (_, _) => { }, (_, _) => { }, (_, _) => { }, new FakeTimeProvider());
         using var pipe = new MemoryStream();
         await WorkerChunkPipe.WriteChunkAsync(pipe, new WorkerChunkFrame(9UL, false, new byte[] { 7 }), CancellationToken.None);
         pipe.Position = 0;
@@ -66,7 +66,7 @@ public sealed class StreamRouterTests
     {
         var sink = Channel.CreateUnbounded<TaggedChunk>();
         var statuses = new List<(int, WorkerStatusFrame)>();
-        var router = new StreamRouter(sink, (id, s) => statuses.Add((id, s)), (_, _) => { }, _ => { }, new FakeTimeProvider());
+        var router = new StreamRouter(sink, (id, s) => statuses.Add((id, s)), (_, _) => { }, (_, _) => { }, new FakeTimeProvider());
         using var pipe = new MemoryStream();
         await WorkerChunkPipe.WriteStatusAsync(pipe,
             new WorkerStatusFrame(WorkerStatusKind.SourceStalled, StallCause.SourceStalled, 200U, ""), CancellationToken.None);
@@ -85,9 +85,9 @@ public sealed class StreamRouterTests
         var time = new FakeTimeProvider();
         var sink = Channel.CreateUnbounded<TaggedChunk>();
         var stalls = new List<(int, StallCause)>();
-        var router = new StreamRouter(sink, (_, _) => { }, (id, cause) => stalls.Add((id, cause)), _ => { }, time);
+        var router = new StreamRouter(sink, (_, _) => { }, (id, cause) => stalls.Add((id, cause)), (_, _) => { }, time);
         router.RecordChunkForTest(5);
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         router.EvaluateWatchdogs();
         Assert.Equal((5, StallCause.WorkerSilent), Assert.Single(stalls));
     }
@@ -100,7 +100,7 @@ public sealed class StreamRouterTests
         var stalls = new List<(int, StallCause)>();
         var statusSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Use the onStatus callback to signal when the SourceStalled frame has been processed
-        var router = new StreamRouter(sink, (_, _) => statusSeen.TrySetResult(), (id, cause) => stalls.Add((id, cause)), _ => { }, time);
+        var router = new StreamRouter(sink, (_, _) => statusSeen.TrySetResult(), (id, cause) => stalls.Add((id, cause)), (_, _) => { }, time);
         router.RecordChunkForTest(3);
         // Write the status frame into a buffer, then wrap in BlockingTailStream so
         // ReadFromPipeAsync blocks after reading the frame (no EOF = no watchdog removal)
@@ -116,7 +116,7 @@ public sealed class StreamRouterTests
         await readTask;
         cancellation.Dispose();
         // Advance past the silent floor - watchdog should be suppressed so no stall fires
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         router.EvaluateWatchdogs();
         Assert.Empty(stalls);
     }
@@ -133,7 +133,7 @@ public sealed class StreamRouterTests
         var router = new StreamRouter(sink, (_, _) =>
         {
             if (Interlocked.Increment(ref statusCount) == 2) bothStatusesSeen.TrySetResult();
-        }, (id, cause) => stalls.Add((id, cause)), _ => { }, time);
+        }, (id, cause) => stalls.Add((id, cause)), (_, _) => { }, time);
         router.RecordChunkForTest(6);
         var buffer = new MemoryStream();
         await WorkerChunkPipe.WriteStatusAsync(buffer,
@@ -148,7 +148,7 @@ public sealed class StreamRouterTests
         await readTask;
         cancellation.Dispose();
         // After SourceResumed suppression is cleared; advancing past floor now fires the watchdog
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         router.EvaluateWatchdogs();
         Assert.Single(stalls);
         Assert.Equal((6, StallCause.WorkerSilent), stalls[0]);
@@ -160,19 +160,20 @@ public sealed class StreamRouterTests
         var time = new FakeTimeProvider();
         var sink = Channel.CreateUnbounded<TaggedChunk>();
         var stalls = new List<(int, StallCause)>();
-        var resumed = new List<int>();
-        var router = new StreamRouter(sink, (_, _) => { }, (id, cause) => stalls.Add((id, cause)), id => resumed.Add(id), time);
-        // First tick into stall
+        var resumed = new List<(int StreamId, long Duration)>();
+        var router = new StreamRouter(
+            sink,
+            (_, _) => { },
+            (streamId, cause) => stalls.Add((streamId, cause)),
+            (streamId, duration) => resumed.Add((streamId, duration)),
+            time);
         router.RecordChunkForTest(7);
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12001));
         router.EvaluateWatchdogs();
-        Assert.Single(stalls);
-        // Advance time further so RecordChunk sets a fresh timestamp, then evaluate - age is ~0 so resumed
-        time.Advance(TimeSpan.FromMilliseconds(3100));
+        time.Advance(TimeSpan.FromMilliseconds(3000));
         router.RecordChunkForTest(7);
         router.EvaluateWatchdogs();
-        Assert.Single(resumed);
-        Assert.Equal(7, resumed[0]);
+        Assert.Equal((7, 15001L), Assert.Single(resumed));
     }
 
     [Fact]
@@ -181,12 +182,12 @@ public sealed class StreamRouterTests
         var time = new FakeTimeProvider();
         var sink = Channel.CreateUnbounded<TaggedChunk>();
         var stalls = new List<(int, StallCause)>();
-        var router = new StreamRouter(sink, (_, _) => { }, (id, cause) => stalls.Add((id, cause)), _ => { }, time);
+        var router = new StreamRouter(sink, (_, _) => { }, (id, cause) => stalls.Add((id, cause)), (_, _) => { }, time);
         using var emptyPipe = new MemoryStream(); // immediately EOF
         router.RecordChunkForTest(10);
         await router.ReadFromPipeAsync(10, emptyPipe, CancellationToken.None);
         // Watchdog for stream 10 should have been removed; advancing past floor should not fire
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         router.EvaluateWatchdogs();
         Assert.Empty(stalls);
     }
@@ -195,7 +196,7 @@ public sealed class StreamRouterTests
     public async Task Cancellation_stops_reader_without_throw()
     {
         var sink = Channel.CreateUnbounded<TaggedChunk>();
-        var router = new StreamRouter(sink, (_, _) => { }, (_, _) => { }, _ => { }, new FakeTimeProvider());
+        var router = new StreamRouter(sink, (_, _) => { }, (_, _) => { }, (_, _) => { }, new FakeTimeProvider());
         using var pipe = new MemoryStream();
         await WorkerChunkPipe.WriteChunkAsync(pipe, new WorkerChunkFrame(1UL, false, new byte[] { 0x01 }), CancellationToken.None);
         pipe.Position = 0;

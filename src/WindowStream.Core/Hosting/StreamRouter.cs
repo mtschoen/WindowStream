@@ -10,7 +10,7 @@ public sealed class StreamRouter
     readonly Channel<TaggedChunk> _sink;
     readonly Action<int, WorkerStatusFrame> _onStatus;
     readonly Action<int, StallCause> _onWatchdogStalled;
-    readonly Action<int> _onWatchdogResumed;
+    readonly Action<int, long> _onWatchdogResumed;
     readonly TimeProvider _timeProvider;
     readonly ConcurrentDictionary<int, ChunkCadenceWatchdog> _watchdogs = new();
 
@@ -18,7 +18,7 @@ public sealed class StreamRouter
         Channel<TaggedChunk> sink,
         Action<int, WorkerStatusFrame> onStatus,
         Action<int, StallCause> onWatchdogStalled,
-        Action<int> onWatchdogResumed,
+        Action<int, long> onWatchdogResumed,
         TimeProvider timeProvider)
     {
         _sink = sink;
@@ -31,7 +31,7 @@ public sealed class StreamRouter
     // Transitional: keeps CoordinatorLauncher and the loopback harness building until
     // Task 9 wires real callbacks. Remove when all callers migrate to the 5-arg constructor.
     public StreamRouter(Channel<TaggedChunk> sink)
-        : this(sink, (_, _) => { }, (_, _) => { }, _ => { }, TimeProvider.System) { }
+        : this(sink, (_, _) => { }, (_, _) => { }, (_, _) => { }, TimeProvider.System) { }
 
     ChunkCadenceWatchdog WatchdogFor(int streamId) =>
         _watchdogs.GetOrAdd(streamId, _ => new ChunkCadenceWatchdog(_timeProvider, ChunkCadenceWatchdogOptions.Default));
@@ -90,7 +90,7 @@ public sealed class StreamRouter
                     _onWatchdogStalled(streamId, watchdog.LastStallCause);
                     break;
                 case StallTransition.Resumed:
-                    _onWatchdogResumed(streamId);
+                    _onWatchdogResumed(streamId, watchdog.LastSilenceDurationMilliseconds);
                     break;
                 case StallTransition.None:
                     break;

@@ -135,11 +135,11 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
                 switch (status.Kind)
                 {
                     case WorkerStatusKind.SourceStalled:
-                        _diagnostics.Report(new PipelineEvent.SourceStalled(streamId, status.Cause, status.LastFrameAgeMilliseconds));
+                        _diagnostics.Report(new PipelineEvent.SourceStalled(streamId, status.Cause, status.ElapsedMilliseconds));
                         controlServer.NotifyStreamStalled(streamId, status.Cause);
                         break;
                     case WorkerStatusKind.SourceResumed:
-                        _diagnostics.Report(new PipelineEvent.SourceResumed(streamId, 0));
+                        _diagnostics.Report(new PipelineEvent.SourceResumed(streamId, status.ElapsedMilliseconds));
                         controlServer.NotifyStreamResumed(streamId);
                         break;
                     case WorkerStatusKind.CaptureError:
@@ -155,9 +155,9 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
                 _diagnostics.Report(new PipelineEvent.SourceStalled(streamId, cause, 0));
                 controlServer.NotifyStreamStalled(streamId, cause);
             },
-            onWatchdogResumed: streamId =>
+            onWatchdogResumed: (streamId, stalledForMilliseconds) =>
             {
-                _diagnostics.Report(new PipelineEvent.SourceResumed(streamId, 0));
+                _diagnostics.Report(new PipelineEvent.SourceResumed(streamId, stalledForMilliseconds));
                 controlServer.NotifyStreamResumed(streamId);
             },
             timeProvider: TimeProvider.System);

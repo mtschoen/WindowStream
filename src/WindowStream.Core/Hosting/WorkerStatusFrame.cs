@@ -7,5 +7,5 @@ namespace WindowStream.Core.Hosting;
 public sealed record WorkerStatusFrame(
     WorkerStatusKind Kind,
     StallCause Cause,
-    uint LastFrameAgeMilliseconds,
+    uint ElapsedMilliseconds,
     string Message);

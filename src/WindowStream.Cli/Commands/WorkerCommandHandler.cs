@@ -129,7 +129,7 @@ public static class WorkerCommandHandler
                         {
                             await WriteStatusGuardedAsync(new WorkerStatusFrame(
                                 WorkerStatusKind.SourceStalled, sourceMonitor.LastStallCause,
-                                (uint)sourceMonitor.LastFrameAgeMilliseconds, string.Empty)).ConfigureAwait(false);
+                                checked((uint)sourceMonitor.LastFrameAgeMilliseconds), string.Empty)).ConfigureAwait(false);
                         }
                     }
                 }
@@ -144,7 +144,8 @@ public static class WorkerCommandHandler
                     if (sourceMonitor.RecordFrame() == StallTransition.Resumed)
                     {
                         await WriteStatusGuardedAsync(new WorkerStatusFrame(
-                            WorkerStatusKind.SourceResumed, StallCause.SourceStalled, 0U, string.Empty)).ConfigureAwait(false);
+                            WorkerStatusKind.SourceResumed, StallCause.SourceStalled,
+                            checked((uint)sourceMonitor.LastSilenceDurationMilliseconds), string.Empty)).ConfigureAwait(false);
                     }
                     bool currentlyPaused;
                     lock (pauseLock) currentlyPaused = paused;

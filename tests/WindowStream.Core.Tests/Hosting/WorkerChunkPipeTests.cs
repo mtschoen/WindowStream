@@ -99,14 +99,14 @@ public sealed class WorkerPipeFrameTests
     {
         using var stream = new MemoryStream();
         var status = new WorkerStatusFrame(
-            WorkerStatusKind.SourceStalled, StallCause.SourceStalled, 250U, "throttle cliff");
+            WorkerStatusKind.SourceResumed, StallCause.SourceStalled, 3000U, "throttle cliff");
         await WorkerChunkPipe.WriteStatusAsync(stream, status, CancellationToken.None);
         stream.Position = 0;
         var frame = await WorkerChunkPipe.ReadFrameAsync(stream, CancellationToken.None);
         var payload = Assert.IsType<WorkerPipeFrame.StatusPayload>(frame);
-        Assert.Equal(WorkerStatusKind.SourceStalled, payload.Status.Kind);
+        Assert.Equal(WorkerStatusKind.SourceResumed, payload.Status.Kind);
         Assert.Equal(StallCause.SourceStalled, payload.Status.Cause);
-        Assert.Equal(250U, payload.Status.LastFrameAgeMilliseconds);
+        Assert.Equal(3000U, payload.Status.ElapsedMilliseconds);
         Assert.Equal("throttle cliff", payload.Status.Message);
     }
 

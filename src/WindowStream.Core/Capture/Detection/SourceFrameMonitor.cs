@@ -3,22 +3,19 @@ namespace WindowStream.Core.Capture.Detection;
 // Tuning for SourceFrameMonitor. Defaults derived from the WGC frame-delivery spike
 // (spike_wgc-frame-delivery-map): idle first frame < 60ms; healthy ~50fps; throttle/minimize
 // is a sharp cliff to 0, never a gradual sag - so a forgiving multiple-of-interval threshold
-// cannot false-trigger on idle (which never climbs to a cadence), while a 1000ms floor prevents
-// flapping on bursty terminal/editor cadences and a 2500ms ceiling ensures the worker always
-// self-reports before the coordinator's 3000ms safety-net watchdog fires.
+// cannot false-trigger on idle (which never climbs to a cadence), while a 1000ms floor handles
+// fast burst cadences while 3 * p90 distinguishes recurring slow gaps from a true silence cliff.
 public sealed record SourceFrameMonitorOptions(
     int StartupGraceMilliseconds,
     int MinimumFramesToEstablishCadence,
     int CliffMultiple,
-    int StallFloorMilliseconds,
-    int StallCeilingMilliseconds = 2500)
+    int StallFloorMilliseconds)
 {
     public static SourceFrameMonitorOptions Default => new(
         StartupGraceMilliseconds: 2000,
         MinimumFramesToEstablishCadence: 8,
-        CliffMultiple: 6,
-        StallFloorMilliseconds: 1000,
-        StallCeilingMilliseconds: 2500);
+        CliffMultiple: 3,
+        StallFloorMilliseconds: 1000);
 }
 
 // Worker-side primary detector. Pure state machine: no I/O, injected clock. Caller invokes
@@ -45,10 +42,12 @@ public sealed class SourceFrameMonitor
 
     public StallCause LastStallCause { get; private set; }
     public long LastFrameAgeMilliseconds { get; private set; }
+    public long LastSilenceDurationMilliseconds { get; private set; }
 
     public void Start()
     {
         _startTimestamp = NowMilliseconds();
+        _lastFrameTimestamp = _startTimestamp;
         _phase = Phase.AwaitingFirstFrame;
     }
 
@@ -67,10 +66,10 @@ public sealed class SourceFrameMonitor
 
         var interval = now - _lastFrameTimestamp;
         _lastFrameTimestamp = now;
+        _frameCount++;
 
         if (!wasStalled)
         {
-            _frameCount++;
             RecordInterval(interval);
         }
 
@@ -81,6 +80,7 @@ public sealed class SourceFrameMonitor
 
         if (wasStalled)
         {
+            LastSilenceDurationMilliseconds = interval;
             _phase = _frameCount >= _options.MinimumFramesToEstablishCadence ? Phase.Flowing : Phase.Establishing;
             return StallTransition.Resumed;
         }
@@ -108,11 +108,9 @@ public sealed class SourceFrameMonitor
 
         if (_phase == Phase.Flowing)
         {
-            var calculatedThreshold = _options.CliffMultiple * _cadenceIntervalMilliseconds;
-            var threshold = Math.Clamp(
-                calculatedThreshold,
+            var threshold = Math.Max(
                 _options.StallFloorMilliseconds,
-                _options.StallCeilingMilliseconds);
+                _options.CliffMultiple * _cadenceIntervalMilliseconds);
             var age = now - _lastFrameTimestamp;
             if (age >= threshold)
             {

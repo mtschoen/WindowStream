@@ -25,7 +25,7 @@ public sealed class ChunkCadenceWatchdogTests
         var time = new FakeTimeProvider();
         var watchdog = Build(time);
         watchdog.RecordChunk();
-        time.Advance(TimeSpan.FromMilliseconds(2999));
+        time.Advance(TimeSpan.FromMilliseconds(11999));
         Assert.Equal(StallTransition.None, watchdog.Evaluate());
         time.Advance(TimeSpan.FromMilliseconds(2));
         Assert.Equal(StallTransition.Stalled, watchdog.Evaluate());
@@ -39,7 +39,7 @@ public sealed class ChunkCadenceWatchdogTests
         var watchdog = Build(time);
         watchdog.RecordChunk();
         watchdog.SetWorkerReportedStalled(true);
-        time.Advance(TimeSpan.FromMilliseconds(10000));
+        time.Advance(TimeSpan.FromMilliseconds(20000));
         Assert.Equal(StallTransition.None, watchdog.Evaluate());
     }
 
@@ -49,7 +49,7 @@ public sealed class ChunkCadenceWatchdogTests
         var time = new FakeTimeProvider();
         var watchdog = Build(time);
         watchdog.RecordChunk();
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         Assert.Equal(StallTransition.Stalled, watchdog.Evaluate());
         time.Advance(TimeSpan.FromMilliseconds(1000));
         Assert.Equal(StallTransition.None, watchdog.Evaluate());
@@ -61,11 +61,12 @@ public sealed class ChunkCadenceWatchdogTests
         var time = new FakeTimeProvider();
         var watchdog = Build(time);
         watchdog.RecordChunk();
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        time.Advance(TimeSpan.FromMilliseconds(12001));
         Assert.Equal(StallTransition.Stalled, watchdog.Evaluate());
-        time.Advance(TimeSpan.FromMilliseconds(20));
+        time.Advance(TimeSpan.FromMilliseconds(3000));
         watchdog.RecordChunk();
         Assert.Equal(StallTransition.Resumed, watchdog.Evaluate());
+        Assert.Equal(15001, watchdog.LastSilenceDurationMilliseconds);
     }
 
     [Fact]

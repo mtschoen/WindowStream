@@ -29,7 +29,7 @@ public static class WorkerChunkPipe
         header[0] = StatusTag;
         header[1] = (byte)frame.Kind;
         header[2] = (byte)frame.Cause;
-        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(3, 4), frame.LastFrameAgeMilliseconds);
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(3, 4), frame.ElapsedMilliseconds);
         BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(7, 4), checked((uint)messageBytes.Length));
         await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
         if (messageBytes.Length > 0)
@@ -71,7 +71,7 @@ public static class WorkerChunkPipe
         await ReadExactlyAsync(stream, header, cancellationToken).ConfigureAwait(false);
         var kind = (WorkerStatusKind)header[0];
         var cause = (Capture.Detection.StallCause)header[1];
-        var lastFrameAge = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(2, 4));
+        var elapsedMilliseconds = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(2, 4));
         var messageLength = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(6, 4));
         var message = string.Empty;
         if (messageLength > 0)
@@ -80,7 +80,7 @@ public static class WorkerChunkPipe
             await ReadExactlyAsync(stream, messageBytes, cancellationToken).ConfigureAwait(false);
             message = Encoding.UTF8.GetString(messageBytes);
         }
-        return new WorkerStatusFrame(kind, cause, lastFrameAge, message);
+        return new WorkerStatusFrame(kind, cause, elapsedMilliseconds, message);
     }
 
     public static async Task WriteCommandAsync(Stream stream, WorkerCommandFrame command, CancellationToken cancellationToken)

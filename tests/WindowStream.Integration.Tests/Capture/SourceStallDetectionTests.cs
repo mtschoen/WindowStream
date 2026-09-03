@@ -136,7 +136,7 @@ public sealed class SourceStallDetectionTests
             sink,
             (_, _) => { },
             (id, cause) => stalls.Add((id, cause)),
-            id => resumed.Add(id),
+            (id, _) => resumed.Add(id),
             time);
 
         // Write one chunk to a MemoryStream, then wrap it in a stream that blocks
@@ -157,8 +157,8 @@ public sealed class SourceStallDetectionTests
         var tagged = await sink.Reader.ReadAsync();
         Assert.Equal(42, tagged.StreamId);
 
-        // Advance time past the watchdog silence floor (default 3000ms).
-        time.Advance(TimeSpan.FromMilliseconds(3500));
+        // Advance time past the watchdog silence floor (default 12000ms).
+        time.Advance(TimeSpan.FromMilliseconds(12500));
         router.EvaluateWatchdogs();
 
         Assert.Single(stalls);

@@ -92,15 +92,15 @@ public sealed class SourceFrameMonitorTests
         var time = new FakeTimeProvider();
         var monitor = Build(time);
         monitor.Start();
-        // Establish ~5fps (200ms interval). 6 * 200 = 1200ms > 1000ms floor, so threshold = 1200.
+        // Establish ~5fps (200ms interval). 3 * 200 = 600ms <= 1000ms floor, so threshold = 1000.
         for (var frame = 0; frame < 10; frame++)
         {
             time.Advance(TimeSpan.FromMilliseconds(200));
             monitor.RecordFrame();
         }
-        time.Advance(TimeSpan.FromMilliseconds(1100));
+        time.Advance(TimeSpan.FromMilliseconds(999));
         Assert.Equal(StallTransition.None, monitor.Evaluate());
-        time.Advance(TimeSpan.FromMilliseconds(200));
+        time.Advance(TimeSpan.FromMilliseconds(2));
         Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
     }
 
@@ -228,67 +228,75 @@ public sealed class SourceFrameMonitorTests
     }
 
     [Fact]
-    public void Stall_ceiling_caps_cadence_threshold_for_slow_burst_sources()
+    public void Irregular_one_hertz_source_only_stalls_after_a_real_cliff()
     {
         var time = new FakeTimeProvider();
         var monitor = Build(time);
         monitor.Start();
 
-        // Replay a 600ms idle-gap burst cadence (5 frames 8ms apart, 600ms gap, repeat 10 times).
-        // 6 * 600ms = 3600ms exceeds the 2500ms ceiling (and the coordinator's 3000ms watchdog floor).
-        for (var cycle = 0; cycle < 10; cycle++)
+        for (var frame = 0; frame < 12; frame++)
         {
-            for (var frame = 0; frame < 5; frame++)
-            {
-                time.Advance(TimeSpan.FromMilliseconds(8));
-                Assert.Equal(StallTransition.None, monitor.RecordFrame());
-            }
-
-            time.Advance(TimeSpan.FromMilliseconds(600));
-            Assert.Equal(StallTransition.None, monitor.Evaluate());
-        }
-
-        // Advance past the 600ms normal gap, but before the 2500ms ceiling: no stall.
-        time.Advance(TimeSpan.FromMilliseconds(1899));
-        Assert.Equal(StallTransition.None, monitor.Evaluate());
-
-        // Crossing the 2500ms ceiling trips the stall before the coordinator's 3000ms floor.
-        time.Advance(TimeSpan.FromMilliseconds(2));
-        Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
-        Assert.Equal(StallCause.SourceStalled, monitor.LastStallCause);
-        Assert.True(monitor.LastFrameAgeMilliseconds >= 2500 && monitor.LastFrameAgeMilliseconds < 3000);
-
-        // Resume after stall.
-        time.Advance(TimeSpan.FromMilliseconds(8));
-        Assert.Equal(StallTransition.Resumed, monitor.RecordFrame());
-    }
-
-    [Fact]
-    public void Custom_stall_ceiling_in_options_is_honored()
-    {
-        var time = new FakeTimeProvider();
-        var options = new SourceFrameMonitorOptions(
-            StartupGraceMilliseconds: 2000,
-            MinimumFramesToEstablishCadence: 8,
-            CliffMultiple: 6,
-            StallFloorMilliseconds: 1000,
-            StallCeilingMilliseconds: 1500);
-        var monitor = new SourceFrameMonitor(time, options);
-        monitor.Start();
-
-        // Establish ~300ms cadence. 6 * 300ms = 1800ms > 1500ms ceiling.
-        for (var frame = 0; frame < 10; frame++)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(300));
+            time.Advance(TimeSpan.FromMilliseconds(frame % 4 == 3 ? 2500 : 1000));
             Assert.Equal(StallTransition.None, monitor.RecordFrame());
         }
 
-        time.Advance(TimeSpan.FromMilliseconds(1499));
+        time.Advance(TimeSpan.FromMilliseconds(2500));
         Assert.Equal(StallTransition.None, monitor.Evaluate());
+        Assert.Equal(StallTransition.None, monitor.RecordFrame());
 
-        time.Advance(TimeSpan.FromMilliseconds(2));
+        time.Advance(TimeSpan.FromMilliseconds(10000));
         Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
         Assert.Equal(StallCause.SourceStalled, monitor.LastStallCause);
-        Assert.True(monitor.LastFrameAgeMilliseconds >= 1500 && monitor.LastFrameAgeMilliseconds < 1800);
+        Assert.Equal(10000, monitor.LastFrameAgeMilliseconds);
+    }
+
+    [Fact]
+    public void Resume_reports_the_full_observed_silence()
+    {
+        var time = new FakeTimeProvider();
+        var monitor = Build(time);
+        monitor.Start();
+        for (var frame = 0; frame < 10; frame++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(1000));
+            monitor.RecordFrame();
+        }
+
+        time.Advance(TimeSpan.FromMilliseconds(10000));
+        Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
+        Assert.Equal(StallTransition.Resumed, monitor.RecordFrame());
+        Assert.Equal(10000, monitor.LastSilenceDurationMilliseconds);
+    }
+
+    [Fact]
+    public void First_frame_after_never_started_reports_silence_since_start_without_epoch_overflow()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(1_788_000_000_000L));
+        var monitor = Build(time);
+        monitor.Start();
+
+        // Advance 3000ms past startup grace (2000ms)
+        time.Advance(TimeSpan.FromMilliseconds(3000));
+        Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
+        Assert.Equal(StallCause.NeverStarted, monitor.LastStallCause);
+        Assert.Equal(3000, monitor.LastFrameAgeMilliseconds);
+
+        // First frame arrives at 5000ms after Start
+        time.Advance(TimeSpan.FromMilliseconds(2000));
+        Assert.Equal(StallTransition.Resumed, monitor.RecordFrame());
+        Assert.Equal(5000, monitor.LastSilenceDurationMilliseconds);
+        Assert.Equal(5000U, checked((uint)monitor.LastSilenceDurationMilliseconds));
+
+        // 7 more frames establish cadence (total 8 frames)
+        for (var frame = 0; frame < 7; frame++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(20));
+            Assert.Equal(StallTransition.None, monitor.RecordFrame());
+        }
+
+        // Flowing cliff check works normally
+        time.Advance(TimeSpan.FromMilliseconds(1001));
+        Assert.Equal(StallTransition.Stalled, monitor.Evaluate());
+        Assert.Equal(StallCause.SourceStalled, monitor.LastStallCause);
     }
 }
