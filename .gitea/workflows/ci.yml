@@ -91,6 +91,47 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+  viewer:
+    name: Viewer (Android/Gradle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        # Pinned explicitly, not left to the runner image's default JDK: the Gradle 8.11.1 wrapper
+        # this project uses does not run on Java 25/26, and 17 is also what AGENTS.md pins the app
+        # module's sourceCompatibility/targetCompatibility/jvmTarget to.
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Android SDK
+        # setup-android only installs "tools platform-tools" by default; the compileSdk/build-tools
+        # package needed to compile this app comes from the sdkmanager step below.
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+      - name: Install Android SDK platform and build-tools
+        # compileSdk/targetSdk are pinned to 36 (AGENTS.md "Android SDK" - only android-36 is
+        # installed on dev machines); build-tools 36.0.0 matches it.
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Set up Gradle
+        # Caches the Gradle User Home (dependencies, wrapper distributions, build cache) via the
+        # runner's actions cache backend, the same mechanism actions/cache@v4 already uses above.
+        uses: gradle/actions/setup-gradle@v4
+      - name: Compile, unit test, and verify coverage (both flavors)
+        working-directory: viewer/WindowStreamViewer
+        # Mirrors AGENTS.md "Building on Linux": both flavors must compile, both flavors' unit
+        # tests must pass, and the Kover coverage gate must hold. The androidTest source sets
+        # (compilePortableDebugAndroidTestKotlin, compileGxrDebugAndroidTestKotlin) are compile-
+        # checked too - this runner has no device to actually run them on, but leaving them
+        # unchecked let instrumented-test Kotlin like LoopbackEndToEndTest / FakeWindowStreamServer
+        # rot without CI ever noticing.
+        run: |
+          ./gradlew :app:compilePortableDebugKotlin :app:compileGxrDebugKotlin \
+            :app:compilePortableDebugAndroidTestKotlin :app:compileGxrDebugAndroidTestKotlin \
+            :app:testPortableDebugUnitTest :app:testGxrDebugUnitTest :app:koverVerify
+
   lint-markdown:
     name: Markdown lint
     runs-on: ubuntu-latest
