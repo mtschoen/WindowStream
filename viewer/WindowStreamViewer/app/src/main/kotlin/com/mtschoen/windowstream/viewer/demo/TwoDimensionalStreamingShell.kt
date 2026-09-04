@@ -413,7 +413,12 @@ class TwoDimensionalStreamingShell(
 
     private fun createPanelSurfaceView(windowId: ULong): SurfaceView =
         SurfaceView(context).apply {
-            retainPanelSurfaceWhileAttached(this, Build.VERSION.SDK_INT)
+            // The literal SDK_INT check (rather than relying solely on retainPanelSurfaceWhileAttached's
+            // internal androidApiLevel guard) is what satisfies retainPanelSurfaceWhileAttached's
+            // @RequiresApi(34) contract - see that function's doc comment for why.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                retainPanelSurfaceWhileAttached(this, Build.VERSION.SDK_INT)
+            }
             val tabBarHeightPixels = dpToPx(HoverFocusAffordance.RECOMMENDED_TARGET_DP)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,

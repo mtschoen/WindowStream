@@ -33,13 +33,19 @@ android {
     // immersive panel experience for Samsung Galaxy XR. Both flavors share
     // src/main/; only the LAUNCHER activity and xr.immersive feature
     // declaration differ (see flavor-specific AndroidManifest.xml files).
+    //
+    // minSdk is overridden per flavor: `portable` reaches down to API 29 to cover
+    // phones without Jetpack XR (e.g. a Galaxy S9 on Android 10), while `gxr` stays on
+    // defaultConfig's 34 floor because Jetpack XR / Full Space only exists there.
     flavorDimensions += "target"
     productFlavors {
         create("portable") {
             dimension = "target"
+            minSdk = 29
         }
         create("gxr") {
             dimension = "target"
+            minSdk = 34
         }
     }
 

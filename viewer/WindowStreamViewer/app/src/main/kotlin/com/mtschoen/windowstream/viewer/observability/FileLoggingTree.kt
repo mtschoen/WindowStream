@@ -11,6 +11,7 @@ import java.io.FileWriter
 import java.io.StringWriter
 import java.time.Clock
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -42,7 +43,10 @@ class FileLoggingTree(
             else -> "INFO"
         }
         val nowInstant = clock.instant()
-        val nowDate = LocalDate.ofInstant(nowInstant, ZoneOffset.UTC)
+        // LocalDate.ofInstant itself needs API 34; LocalDateTime.ofInstant (API 26, well
+        // under the portable flavor's API 29 floor) plus toLocalDate() is the same UTC
+        // calendar date with no runtime API gate needed.
+        val nowDate = LocalDateTime.ofInstant(nowInstant, ZoneOffset.UTC).toLocalDate()
 
         val record = buildJsonObject {
             put("ts", nowInstant.toString())

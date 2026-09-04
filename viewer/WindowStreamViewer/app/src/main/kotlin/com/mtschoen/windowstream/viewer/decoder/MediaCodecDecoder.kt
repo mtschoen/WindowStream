@@ -2,6 +2,7 @@ package com.mtschoen.windowstream.viewer.decoder
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -64,9 +65,12 @@ class MediaCodecDecoder(
         val mediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, expectedWidth, expectedHeight)
         // Request low-latency decoding and maximum operating rate on Android 11+ (API 30+)
         // so the platform MediaCodec wrapper does not buffer frames internally and cores stay
-        // at their maximum clock - the moonlight-android low-latency recipe.
+        // at their maximum clock - the moonlight-android low-latency recipe. KEY_LOW_LATENCY
+        // itself is an API 30+ constant, so applyLowLatencyKeyIfSupported skips it below that
+        // level rather than tripping Lint's NewApi check now that the portable flavor's
+        // minSdk is 29.
         val environmentSettings = DecoderEnvironmentSettings.load(BuildConfig.MEDIACODEC_LOW_LATENCY)
-        mediaFormat.setInteger(MediaFormat.KEY_LOW_LATENCY, environmentSettings.lowLatencyMode)
+        applyLowLatencyKeyIfSupported(mediaFormat, environmentSettings.lowLatencyMode, Build.VERSION.SDK_INT)
         Log.i("MediaCodecDecoder", "lowLatencyMode=${environmentSettings.lowLatencyMode}")
         // Schedule the decoder as realtime and ask Qualcomm decoders to run
         // at their maximum clock - the moonlight-android low-latency recipe.
