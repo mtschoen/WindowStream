@@ -36,6 +36,12 @@
     Matches the 2026-05-11 baseline. Set to 0 to omit and let RAF run native.
     Default 165.
 
+.PARAMETER Gxr
+    Measure the immersive (Full Space) path instead of the 2D Home Space path.
+    Launches MainActivity, which always starts as a 2D window, then gates at
+    step 6 until you confirm you have tapped the immersive toggle. Without
+    -Gxr the run measures the portable DemoActivity path.
+
 .PARAMETER ProbeMaxAttempts
     Max attempts at the WGC probe before giving up. The Chrome --kiosk WGC
     bug (project_chrome_kiosk_wgc_conversion_fail.md) often clears after one
@@ -62,7 +68,11 @@ $ErrorActionPreference = 'Continue'
 $HostIp     = '192.168.50.75'
 $GxrSerial  = 'R3GYB04E2WB'
 $ViewerPkg  = 'com.mtschoen.windowstream.viewer'
-$DemoActivity = if ($Gxr) { "$ViewerPkg/.demo.XrDemoActivity" } else { "$ViewerPkg/.demo.DemoActivity" }
+# Both components accept the same streamHost / streamPort / selectedWindowHwnds extras, so
+# only the component name differs here. Note that -Gxr does NOT launch into Full Space:
+# MainActivity always starts as a 2D Home Space window and the operator enters immersive at
+# the step 6 gate. See that gate for why it refuses to proceed unconfirmed.
+$LaunchActivity = if ($Gxr) { "$ViewerPkg/.app.MainActivity" } else { "$ViewerPkg/.demo.DemoActivity" }
 
 $RepoRoot   = Resolve-Path (Join-Path $PSScriptRoot '..')
 $CliExe     = Join-Path $RepoRoot 'src\WindowStream.Cli\bin\Release\net8.0-windows10.0.19041.0\windowstream.exe'
@@ -400,7 +410,7 @@ function Invoke-FrameFlowProbe {
     & adb -s $DeviceId logcat -c *> $null
     & adb -s $DeviceId shell setprop log.tag.FRAMECOUNT DEBUG *> $null
 
-    & adb -s $DeviceId shell am start -n $DemoActivity `
+    & adb -s $DeviceId shell am start -n $LaunchActivity `
         --es streamHost $HostIp `
         --ei streamPort $TcpPort `
         --ela selectedWindowHwnds $TargetHwnd *> $null
@@ -491,8 +501,31 @@ too aggressively. Bring the latency-clock window to foreground and re-run.
 Info "[6/8] Go on-head"
 Write-Host ""
 Write-Host "  Put the HMD on, position the host monitor in your gaze," -ForegroundColor Yellow
-Write-Host "  then press ENTER to record ${Duration}s." -ForegroundColor Yellow
-Read-Host | Out-Null
+if ($Gxr) {
+    # MainActivity always starts in 2D Home Space; Full Space is reachable only through the
+    # tab bar's immersive toggle (MainActivity.toggleImmersive -> requestFullSpace). The
+    # deleted XrDemoActivity used to launch straight into Full Space via its manifest
+    # PROPERTY_XR_ACTIVITY_START_MODE, so -Gxr used to need no operator step. It does now.
+    #
+    # This gate is deliberately not a bare ENTER. Recording the 2D path while the run is
+    # labelled immersive would silently corrupt the headline comparison in AGENTS.md
+    # (2D p50 48 ms vs immersive p50 24 ms), and a wrong number that looks right is worse
+    # than no number: the operator must state that they entered Full Space.
+    Write-Host "  tap the tab bar's immersive toggle to enter Full Space," -ForegroundColor Yellow
+    Write-Host "  and confirm the panels are floating in the room (not in a flat window)." -ForegroundColor Yellow
+    Write-Host ""
+    $immersiveConfirmation = Read-Host "  Type 'immersive' to confirm Full Space, then ENTER to record ${Duration}s"
+    if ($immersiveConfirmation.Trim().ToLowerInvariant() -ne 'immersive') {
+        Fail @"
+-Gxr measures the immersive (Full Space) path, and Full Space was not confirmed.
+Re-run and tap the immersive toggle before confirming, or drop -Gxr to measure
+the 2D Home Space path deliberately.
+"@
+    }
+} else {
+    Write-Host "  then press ENTER to record ${Duration}s." -ForegroundColor Yellow
+    Read-Host | Out-Null
+}
 
 # Refocus the kiosk browser. Read-Host left focus on the PS console; without
 # this the user has to alt-tab back to the latency clock. Plain

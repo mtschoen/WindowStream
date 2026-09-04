@@ -65,10 +65,9 @@ android {
         // Return Android-framework default values (instead of throwing
         // "Method ... not mocked") for unmocked android.jar calls in JVM unit
         // tests. Required because MediaCodecDecoder's companion object evaluates
-        // Log.isLoggable("FRAMECOUNT", …) at class-load (added in 2b6b595); any
-        // test that loads that class (e.g. mockk in ViewerPipelineTest) would
-        // otherwise hit ExceptionInInitializerError. This is the Android-
-        // recommended setting from the not-mocked error message.
+        // Log.isLoggable("FRAMECOUNT", ...) at class-load (added in 2b6b595); any
+        // test that loads that class would otherwise hit ExceptionInInitializerError.
+        // This is the Android-recommended setting from the not-mocked error message.
         unitTests.isReturnDefaultValues = true
         managedDevices {
             devices {
@@ -172,26 +171,19 @@ kover {
                     "com.mtschoen.windowstream.viewer.transport.UdpTransportReceiver\$start\$1",
                     "com.mtschoen.windowstream.viewer.transport.UdpTransportReceiver\$start\$2"
                 )
-                // The Kotlin coroutines compiler plugin generates continuation state-machine
-                // classes for local suspend functions. These inner classes contain synthetic
-                // resume-path branches that are unreachable from test code.
-                classes(
-                    "com.mtschoen.windowstream.viewer.control.ControlClient\$connect\$2\$sendMessage\$2",
-                    "com.mtschoen.windowstream.viewer.control.ControlConnection"
-                )
-                // MultiStreamControlClient continuation classes — the same pattern as
-                // ControlClient above. The connect$2 and connect$2$sendMessage$2 classes
+                // MultiStreamControlClient continuation classes:
+                // The connect$2 and connect$2$sendMessage$2 classes
                 // are Kotlin-compiler-generated state machines for the withContext/synchronized
                 // suspend path; they contain synthetic resume-path branches that cannot be
                 // driven from unit tests. connect$2$readerJob$1 is the reader coroutine loop;
                 // its missed branches are the cooperative-cancellation exit that never evaluates
                 // to false under test conditions (same pattern as UdpTransportReceiver).
                 // connect$2$heartbeatJob$1$1 is the { System.currentTimeMillis() } lambda
-                // inside the DEFAULT heartbeatSchedulerFactory — all tests provide their own
+                // inside the DEFAULT heartbeatSchedulerFactory - all tests provide their own
                 // factory, so this default lambda body is never executed.
-                // MultiStreamControlConnection is excluded for the same reason as ControlConnection:
-                // it is a plain data-carrier constructed inside connect() and its remaining
-                // uncovered lines are auto-generated Kotlin property accessor paths.
+                // MultiStreamControlConnection is excluded because it is a plain data-carrier
+                // constructed inside connect() and its remaining uncovered lines are
+                // auto-generated Kotlin property accessor paths.
                 classes(
                     "com.mtschoen.windowstream.viewer.control.MultiStreamControlClient\$connect\$2",
                     "com.mtschoen.windowstream.viewer.control.MultiStreamControlClient\$connect\$2\$sendMessage\$2",
@@ -238,23 +230,7 @@ kover {
                     // runtime and is exercised by manual / integration testing.
                     // Follows the WindowDrawerOverlay exclusion pattern.
                     "com.mtschoen.windowstream.viewer.demo.ObservabilityOverlay",
-                    "com.mtschoen.windowstream.viewer.demo.ObservabilityOverlay\$*",
-                    "com.mtschoen.windowstream.viewer.demo.XrDemoActivity",
-                    "com.mtschoen.windowstream.viewer.demo.XrDemoActivity\$*"
-                )
-                // ViewerPipeline.Companion.create() constructs ControlClient,
-                // UdpTransportReceiver, and MediaCodecDecoder — all three require Android
-                // runtime or network sockets and cannot be called in JVM unit tests.
-                // Tests construct ViewerPipeline directly via its all-parameters constructor,
-                // injecting mock factories. The Companion object therefore remains uncalled
-                // in the unit-test environment. The connect$2 class is the Kotlin-compiler-
-                // generated continuation for the scope.launch block; it contains a synthetic
-                // resume-path branch unreachable from tests, following the same pattern as
-                // ControlClient$connect$2$sendMessage$2.
-                classes(
-                    "com.mtschoen.windowstream.viewer.app.ViewerPipeline\$Companion",
-                    "com.mtschoen.windowstream.viewer.app.ViewerPipeline\$connect\$2",
-                    "com.mtschoen.windowstream.viewer.app.ViewerPipeline\$beginStreaming\$1"
+                    "com.mtschoen.windowstream.viewer.demo.ObservabilityOverlay\$*"
                 )
                 // WindowStreamScene is a Compose-for-XR composable that hosts a SpatialExternalSurface
                 // panel entity. It requires the Jetpack XR runtime (android.xr.runtime) which is not

@@ -237,9 +237,6 @@ class MultiStreamControlConnection internal constructor(
  * Connects to a WindowStream v2 server and supports many parallel stream lifecycles over
  * one TCP control connection. Sends HELLO on connect, awaits SERVER_HELLO, then exposes a
  * [MultiStreamControlConnection] for stream management.
- *
- * This replaces [ControlClient] for v2 multi-window scenarios. [ControlClient] is retained
- * for legacy single-stream callers.
  */
 class MultiStreamControlClient(
     private val host: String,

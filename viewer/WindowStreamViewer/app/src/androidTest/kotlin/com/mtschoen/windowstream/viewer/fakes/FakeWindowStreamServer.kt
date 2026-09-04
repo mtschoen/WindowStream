@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -25,14 +26,11 @@ import kotlin.time.Duration.Companion.seconds
  * Minimal fake server that speaks the WindowStream control protocol over TCP and
  * sends a pre-recorded H.264 Annex-B stream over UDP to the viewer's UDP receive port.
  *
- * The viewer's UDP port is provided via [viewerUdpPortDeferred], which must be resolved by the
- * test before (or shortly after) [start] is called. The video job awaits this deferred before
- * sending any UDP frames, then waits an additional 500 ms to give the viewer's decode coroutine
- * time to subscribe to the [kotlinx.coroutines.flow.SharedFlow]. After that delay, NAL units are
- * sent in a continuous loop so the decoder always receives a fresh SPS + PPS + IDR access unit
- * on each pass, even if earlier passes arrived before [android.media.MediaCodec] finished
- * initialising its async callbacks. The sequence counter advances monotonically across passes to
- * keep presentation timestamps strictly increasing.
+ * The client connects and performs the HELLO/SERVER_HELLO handshake, sending an initial
+ * [ControlMessage.ViewerReady] with port 0. The test's [com.mtschoen.windowstream.viewer.transport.UdpTransportReceiver]
+ * then binds a UDP port and sends a second [ControlMessage.ViewerReady] with the bound port.
+ * Once received, the fake server resolves [viewerUdpPortDeferred] and begins streaming UDP frames.
+ * When the client sends [ControlMessage.OpenStream], the fake server responds with [ControlMessage.StreamStarted].
  *
  * The control coroutine sends periodic [ControlMessage.Heartbeat] messages so the viewer's
  * 6-second heartbeat-silence-timeout does not close the TCP control socket during the test.
@@ -59,10 +57,29 @@ class FakeWindowStreamServer(
     private var controlJob: Job? = null
     private var videoJob: Job? = null
 
+    val fakeWindowId: ULong = 1uL
+
     val controlPort: Int get() = controlListener.localPort
 
+    private fun decodeMessage(frame: ByteArray): ControlMessage =
+        ProtocolSerialization.json.decodeFromString(
+            ControlMessage.serializer(),
+            String(frame, Charsets.UTF_8),
+        )
+
+    private fun writeMessage(output: OutputStream, writeLock: Any, message: ControlMessage) {
+        val payload = ProtocolSerialization.json
+            .encodeToString(ControlMessage.serializer(), message)
+            .toByteArray(Charsets.UTF_8)
+        synchronized(writeLock) { LengthPrefixFraming.writeFrame(output, payload) }
+    }
+
     fun start(scope: CoroutineScope) {
-        controlListener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        // Bind IPv4 loopback explicitly, for the same reason the UDP target below does:
+        // InetAddress.getLoopbackAddress() returns ::1 on API 36, so binding it here left the
+        // control listener on IPv6 while the test dials the 127.0.0.1 literal, and every connect
+        // was refused. Keep this literal and the test's host in agreement.
+        controlListener = ServerSocket(0, 1, InetAddress.getByName(IPV4_LOOPBACK))
         udpSocket = DatagramSocket()
 
         controlJob = scope.launch(Dispatchers.IO) {
@@ -72,13 +89,15 @@ class FakeWindowStreamServer(
             val writeLock = Any()
 
             // Read the viewer's HELLO frame.
-            LengthPrefixFraming.readFrame(input)
+            val helloFrame = LengthPrefixFraming.readFrame(input) ?: return@launch
+            val helloMessage = decodeMessage(helloFrame)
+            require(helloMessage is ControlMessage.Hello) {
+                "expected HELLO but got ${helloMessage::class.simpleName}"
+            }
 
-            // v2 ServerHello: advertise a single fake window. The udpPort field on
-            // ServerHello is not used by ViewerPipeline.beginStreaming() — the viewer
-            // always creates its own UDP receive socket at port 0 (OS-assigned).
+            // v2 ServerHello: advertise a single fake window.
             val fakeWindow = WindowDescriptor(
-                windowId = 1uL,
+                windowId = fakeWindowId,
                 hwnd = 1L,
                 processId = 0,
                 processName = "fake",
@@ -86,60 +105,55 @@ class FakeWindowStreamServer(
                 physicalWidth = width,
                 physicalHeight = height
             )
-            val serverHello: String = ProtocolSerialization.json.encodeToString(
-                ControlMessage.serializer(),
+            writeMessage(
+                output,
+                writeLock,
                 ControlMessage.ServerHello(
                     serverVersion = 2,
                     udpPort = 0,
                     windows = listOf(fakeWindow)
                 )
             )
-            synchronized(writeLock) {
-                LengthPrefixFraming.writeFrame(output, serverHello.toByteArray(Charsets.UTF_8))
-            }
             Log.i("FakeWindowStreamServer", "Sent ServerHello v2 (1 window, udpPort placeholder=0)")
 
             // Send periodic heartbeats so the viewer's 6-second silence-timeout does not close
             // the TCP socket before the test assertion completes.
             val heartbeatJob = launch(Dispatchers.IO) {
-                val heartbeatPayload: ByteArray = ProtocolSerialization.json
-                    .encodeToString(ControlMessage.serializer(), ControlMessage.Heartbeat)
-                    .toByteArray(Charsets.UTF_8)
                 while (isActive) {
                     delay(2_000)
                     runCatching {
-                        synchronized(writeLock) {
-                            LengthPrefixFraming.writeFrame(output, heartbeatPayload)
-                        }
+                        writeMessage(output, writeLock, ControlMessage.Heartbeat)
                     }
                 }
             }
 
-            // v2 flow: the viewer (DemoActivity) sends OPEN_STREAM after ServerHello. Reply
-            // to the first inbound frame with STREAM_STARTED so DemoActivity's
-            // withTimeout-on-StreamStarted unblocks. Subsequent frames (heartbeats, keyframe
-            // requests) are drained without response.
             try {
-                var streamStartedSent = false
                 while (isActive) {
-                    LengthPrefixFraming.readFrame(input) ?: break
-                    if (!streamStartedSent) {
-                        streamStartedSent = true
-                        val streamStarted: String = ProtocolSerialization.json.encodeToString(
-                            ControlMessage.serializer(),
-                            ControlMessage.StreamStarted(
-                                streamId = streamId,
-                                windowId = fakeWindow.windowId,
-                                codec = "h264",
-                                width = width,
-                                height = height,
-                                framesPerSecond = framesPerSecond
-                            )
-                        )
-                        synchronized(writeLock) {
-                            LengthPrefixFraming.writeFrame(output, streamStarted.toByteArray(Charsets.UTF_8))
+                    val frame = LengthPrefixFraming.readFrame(input) ?: break
+                    when (val message = decodeMessage(frame)) {
+                        is ControlMessage.ViewerReady -> {
+                            if (message.viewerUdpPort > 0) {
+                                viewerUdpPortDeferred.complete(message.viewerUdpPort)
+                            }
                         }
-                        Log.i("FakeWindowStreamServer", "Sent StreamStarted v2 in response to first viewer frame")
+                        is ControlMessage.OpenStream -> {
+                            require(message.windowId == fakeWindowId)
+                            writeMessage(
+                                output,
+                                writeLock,
+                                ControlMessage.StreamStarted(
+                                    streamId = streamId,
+                                    windowId = fakeWindowId,
+                                    codec = "h264",
+                                    width = width,
+                                    height = height,
+                                    framesPerSecond = framesPerSecond,
+                                )
+                            )
+                        }
+                        is ControlMessage.RequestKeyframe,
+                        ControlMessage.Heartbeat -> Unit
+                        else -> error("unexpected viewer message: ${message::class.simpleName}")
                     }
                 }
             } catch (ignored: Exception) {
@@ -156,15 +170,10 @@ class FakeWindowStreamServer(
                 viewerUdpPortDeferred.await()
             } ?: error("Timed out waiting for viewer UDP port (video job)")
 
-            // Extra pause so the decode coroutine — which is launched after receiveJob starts —
-            // has time to subscribe to the SharedFlow before the first frame is emitted.
-            // Without this, frames emitted before the collector subscribes are lost (replay=0).
-            delay(500)
-
             // Use explicit IPv4 loopback so the datagram reaches the viewer's IPv4 DatagramSocket
             // (bound to 0.0.0.0). InetAddress.getLoopbackAddress() returns ::1 on API 36 which
             // is IPv6 and is dropped by an IPv4-only receiver socket.
-            val targetAddress: InetAddress = InetAddress.getByName("127.0.0.1")
+            val targetAddress: InetAddress = InetAddress.getByName(IPV4_LOOPBACK)
 
             // Stream the NAL units in a continuous loop so the decoder always receives a fresh
             // SPS + PPS + IDR keyframe sequence on each pass, even if the first pass was missed
@@ -173,7 +182,7 @@ class FakeWindowStreamServer(
             var sequence: Long = 0
             var pass = 0
             while (isActive) {
-                Log.i("FakeWindowStreamServer", "Starting pass $pass — sending ${frames.size} NAL units to ${targetAddress.hostAddress}:$viewerUdpPort (sequence starts at $sequence)")
+                Log.i("FakeWindowStreamServer", "Starting pass $pass - sending ${frames.size} NAL units to ${targetAddress.hostAddress}:$viewerUdpPort (sequence starts at $sequence)")
                 for (nalBytes in frames) {
                     if (!isActive) break
                     emitFragmented(nalBytes, sequence, targetAddress, viewerUdpPort)
@@ -262,5 +271,15 @@ class FakeWindowStreamServer(
         videoJob?.cancel()
         runCatching { controlListener.close() }
         runCatching { udpSocket.close() }
+    }
+
+    companion object {
+        /**
+         * Both sockets bind and target this literal rather than
+         * [InetAddress.getLoopbackAddress], which resolves to the IPv6 ::1 on API 36. The
+         * viewer's UDP receiver binds an IPv4 wildcard, and the control test dials the IPv4
+         * literal, so an IPv6 loopback silently drops datagrams and refuses connects.
+         */
+        const val IPV4_LOOPBACK: String = "127.0.0.1"
     }
 }

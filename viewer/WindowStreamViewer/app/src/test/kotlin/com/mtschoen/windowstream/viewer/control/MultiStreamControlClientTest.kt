@@ -34,8 +34,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Unit tests for [MultiStreamControlClient] and [MultiStreamControlConnection] using a
- * real loopback TCP socket pair as the fake server, following the pattern established
- * in [ControlClientTest].
+ * real loopback TCP socket pair as the fake server.
  */
 class MultiStreamControlClientTest {
 
