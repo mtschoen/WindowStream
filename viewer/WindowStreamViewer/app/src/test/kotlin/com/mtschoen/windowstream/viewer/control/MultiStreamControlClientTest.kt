@@ -150,6 +150,88 @@ class MultiStreamControlClientTest {
     }
 
 
+    // ─── Test socket and stream helpers ──────────────────────────────────────────
+
+    /**
+     * An [InputStream] fed from a queue, so a test can supply exactly the frames the client
+     * should read and then park the reader thread the way a live but idle socket would.
+     * Push [signalEndOfStream] to let the reader loop exit cleanly at teardown.
+     */
+    private class QueueBackedInputStream : java.io.InputStream() {
+        private val queuedBytes = java.util.concurrent.LinkedBlockingQueue<Int>()
+        private var reachedEnd = false
+
+        fun push(data: ByteArray) {
+            data.forEach { queuedBytes.put(it.toInt() and 0xFF) }
+        }
+
+        fun signalEndOfStream() {
+            queuedBytes.put(END_OF_STREAM)
+        }
+
+        override fun read(): Int {
+            if (reachedEnd) return END_OF_STREAM
+            val value: Int = queuedBytes.take()
+            if (value == END_OF_STREAM) {
+                reachedEnd = true
+                return END_OF_STREAM
+            }
+            return value
+        }
+
+        private companion object {
+            const val END_OF_STREAM = -1
+        }
+    }
+
+    /**
+     * An [OutputStream] that accepts [framesBeforeFailure] complete frames and then fails
+     * every write, reproducing a server that died after the handshake. Frames are counted by
+     * [flush], which [LengthPrefixFraming.writeFrame] calls exactly once per frame.
+     */
+    private class BrokenPipeOutputStream(
+        private val framesBeforeFailure: Int
+    ) : java.io.OutputStream() {
+        private val completedFrames = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedWriteAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+        private fun failIfBroken() {
+            if (completedFrames.get() >= framesBeforeFailure) {
+                failedWriteAttempts.incrementAndGet()
+                throw java.net.SocketException("Broken pipe")
+            }
+        }
+
+        override fun write(byteValue: Int) = failIfBroken()
+
+        override fun write(buffer: ByteArray, offset: Int, length: Int) = failIfBroken()
+
+        override fun flush() {
+            completedFrames.incrementAndGet()
+        }
+    }
+
+    /** A [Socket] backed by the streams above; never actually connected. */
+    private class FakeSocket(
+        private val fakeInput: java.io.InputStream,
+        private val fakeOutput: java.io.OutputStream
+    ) : Socket() {
+        val closeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        override fun getInputStream(): java.io.InputStream = fakeInput
+        override fun getOutputStream(): java.io.OutputStream = fakeOutput
+        // An unconnected Socket throws here; the client sets this right after connecting.
+        override fun setTcpNoDelay(on: Boolean) = Unit
+        override fun close() {
+            closeCount.incrementAndGet()
+        }
+    }
+
+    private fun frameBytesOf(message: ControlMessage): ByteArray {
+        val buffer = java.io.ByteArrayOutputStream()
+        writeMessage(buffer, message)
+        return buffer.toByteArray()
+    }
+
     // ─── Tests ────────────────────────────────────────────────────────────────────
 
     @Test
@@ -691,38 +773,55 @@ class MultiStreamControlClientTest {
     @Test
     fun `heartbeat timeout emits HEARTBEAT_TIMEOUT on incoming`() = runBlocking {
         val scope = CoroutineScope(Dispatchers.IO)
-        val (serverSocket, serverJob) = startFakeServer(scope) { _, input, output ->
-            // Keep server alive but silent after handshake
-            try { input.read() } catch (_: Exception) { }
-        }
+        val fakeInput = QueueBackedInputStream()
+        fakeInput.push(
+            frameBytesOf(
+                ControlMessage.ServerHello(serverVersion = 2, udpPort = 5000, windows = emptyList())
+            )
+        )
+        val fakeOutput = java.io.ByteArrayOutputStream()
+        val fakeSocket = FakeSocket(fakeInput, fakeOutput)
 
-        var timeValue = 0L
-        val connection = withTimeout(3.seconds) {
-            clientFor(
-                port = serverSocket.localPort,
-                heartbeatSchedulerFactory = {
-                    HeartbeatScheduler(
-                        sendInterval = 100.milliseconds,
-                        silenceTimeout = 300.milliseconds,
-                        currentTimeMilliseconds = { timeValue }
-                    )
+        val heartbeatClockMilliseconds = java.util.concurrent.atomic.AtomicLong(0)
+        val client = MultiStreamControlClient(
+            host = "unused",
+            port = 0,
+            displayCapabilities = capabilities,
+            heartbeatSchedulerFactory = {
+                HeartbeatScheduler(
+                    sendInterval = 100.milliseconds,
+                    silenceTimeout = 300.milliseconds,
+                    currentTimeMilliseconds = { heartbeatClockMilliseconds.get() }
+                )
+            },
+            socketFactory = { _, _ -> fakeSocket }
+        )
+
+        try {
+            val connection = client.connect(scope)
+
+            val errorDeferred = scope.async(start = CoroutineStart.UNDISPATCHED) {
+                connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
+            }
+            // Advance fake time repeatedly after the replay-zero SharedFlow has a subscriber so
+            // that regardless of whether HeartbeatScheduler.run() initialized before or after this point,
+            // the clock advances past the silence timeout relative to its initial read.
+            withTimeout(5.seconds) {
+                while (!errorDeferred.isCompleted) {
+                    heartbeatClockMilliseconds.addAndGet(500)
+                    delay(20)
                 }
-            ).connect(scope)
+            }
+
+            val error = errorDeferred.await()
+            assertTrue(error is ControlMessage.ErrorMessage)
+            assertEquals("HEARTBEAT_TIMEOUT", (error as ControlMessage.ErrorMessage).code)
+
+            connection.close()
+        } finally {
+            fakeInput.signalEndOfStream()
+            scope.cancel()
         }
-
-        val errorDeferred = scope.async(start = CoroutineStart.UNDISPATCHED) {
-            connection.incoming.filter { it is ControlMessage.ErrorMessage }.first()
-        }
-        // Advance fake time only after the replay-zero SharedFlow has a subscriber.
-        timeValue = 500L
-
-        val error = withTimeout(5.seconds) { errorDeferred.await() }
-        assertTrue(error is ControlMessage.ErrorMessage)
-        assertEquals("HEARTBEAT_TIMEOUT", (error as ControlMessage.ErrorMessage).code)
-
-        connection.close()
-        serverSocket.close()
-        serverJob.cancelAndJoin()
     }
 
 
@@ -767,86 +866,6 @@ class MultiStreamControlClientTest {
     // (SocketException: Broken pipe), which used to escape the heartbeat coroutine and
     // take the viewer process down with it. These tests drive that path through a fake
     // socket whose output stream fails after the handshake.
-
-    /**
-     * An [InputStream] fed from a queue, so a test can supply exactly the frames the client
-     * should read and then park the reader thread the way a live but idle socket would.
-     * Push [signalEndOfStream] to let the reader loop exit cleanly at teardown.
-     */
-    private class QueueBackedInputStream : java.io.InputStream() {
-        private val queuedBytes = java.util.concurrent.LinkedBlockingQueue<Int>()
-        private var reachedEnd = false
-
-        fun push(data: ByteArray) {
-            data.forEach { queuedBytes.put(it.toInt() and 0xFF) }
-        }
-
-        fun signalEndOfStream() {
-            queuedBytes.put(END_OF_STREAM)
-        }
-
-        override fun read(): Int {
-            if (reachedEnd) return END_OF_STREAM
-            val value: Int = queuedBytes.take()
-            if (value == END_OF_STREAM) {
-                reachedEnd = true
-                return END_OF_STREAM
-            }
-            return value
-        }
-
-        private companion object {
-            const val END_OF_STREAM = -1
-        }
-    }
-
-    /**
-     * An [OutputStream] that accepts [framesBeforeFailure] complete frames and then fails
-     * every write, reproducing a server that died after the handshake. Frames are counted by
-     * [flush], which [LengthPrefixFraming.writeFrame] calls exactly once per frame.
-     */
-    private class BrokenPipeOutputStream(
-        private val framesBeforeFailure: Int
-    ) : java.io.OutputStream() {
-        private val completedFrames = java.util.concurrent.atomic.AtomicInteger(0)
-        val failedWriteAttempts = java.util.concurrent.atomic.AtomicInteger(0)
-
-        private fun failIfBroken() {
-            if (completedFrames.get() >= framesBeforeFailure) {
-                failedWriteAttempts.incrementAndGet()
-                throw java.net.SocketException("Broken pipe")
-            }
-        }
-
-        override fun write(byteValue: Int) = failIfBroken()
-
-        override fun write(buffer: ByteArray, offset: Int, length: Int) = failIfBroken()
-
-        override fun flush() {
-            completedFrames.incrementAndGet()
-        }
-    }
-
-    /** A [Socket] backed by the streams above; never actually connected. */
-    private class FakeSocket(
-        private val fakeInput: java.io.InputStream,
-        private val fakeOutput: java.io.OutputStream
-    ) : Socket() {
-        val closeCount = java.util.concurrent.atomic.AtomicInteger(0)
-        override fun getInputStream(): java.io.InputStream = fakeInput
-        override fun getOutputStream(): java.io.OutputStream = fakeOutput
-        // An unconnected Socket throws here; the client sets this right after connecting.
-        override fun setTcpNoDelay(on: Boolean) = Unit
-        override fun close() {
-            closeCount.incrementAndGet()
-        }
-    }
-
-    private fun frameBytesOf(message: ControlMessage): ByteArray {
-        val buffer = java.io.ByteArrayOutputStream()
-        writeMessage(buffer, message)
-        return buffer.toByteArray()
-    }
 
     /**
      * Drives a heartbeat write into a dead socket and asserts the failure is reported as a
@@ -902,12 +921,12 @@ class MultiStreamControlClientTest {
                         .collect { errors.add(it as ControlMessage.ErrorMessage) }
                 }
 
-                // Subscribed: let the heartbeat interval elapse so the next tick sends.
-                heartbeatClockMilliseconds.set(3_000)
-
+                // Subscribed: advance fake time repeatedly so the heartbeat interval elapses
+                // relative to HeartbeatScheduler.run()'s initial clock read.
                 withTimeout(10.seconds) {
                     while (errors.none { it.code == "TRANSPORT_FAILURE" }) {
-                        delay(10)
+                        heartbeatClockMilliseconds.addAndGet(3_000)
+                        delay(20)
                     }
                 }
 
