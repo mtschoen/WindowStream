@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -27,6 +28,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -41,6 +43,32 @@ class MultiStreamControlClientTest {
 
     private fun loopbackAddress(): String =
         InetAddress.getLoopbackAddress().hostAddress ?: "127.0.0.1"
+
+    /**
+     * Polls until [condition] holds, failing with [description] if it never does.
+     *
+     * Needed because [TransportFailureReporter.report] emits the error to `incoming` and only
+     * then closes the socket. A collector resumed on another dispatcher thread can therefore
+     * observe the failure while the close is still pending, so asserting on the close the instant
+     * the error arrives is a race: it passes on an idle machine and loses under load. Polling for
+     * the side effect is the ordering-safe form, and it costs nothing in the common case where
+     * the close has already happened by the first check.
+     */
+    private suspend fun awaitCondition(
+        description: String,
+        timeout: Duration = 10.seconds,
+        condition: () -> Boolean
+    ) {
+        try {
+            withTimeout(timeout) {
+                while (!condition()) {
+                    delay(10.milliseconds)
+                }
+            }
+        } catch (timedOut: TimeoutCancellationException) {
+            throw AssertionError("timed out after $timeout waiting for $description", timedOut)
+        }
+    }
 
     /** Creates a [MultiStreamControlClient] configured for the loopback server [port]. */
     private fun clientFor(
@@ -897,7 +925,9 @@ class MultiStreamControlClientTest {
                     errors.count { it.code == "TRANSPORT_FAILURE" },
                     "TRANSPORT_FAILURE should be reported once, not once per failed write"
                 )
-                assertEquals(1, fakeSocket.closeCount.get(), "the socket should be closed once")
+                awaitCondition("the socket to be closed once") {
+                    fakeSocket.closeCount.get() == 1
+                }
                 assertTrue(
                     uncaughtFailures.isEmpty(),
                     "no exception may escape the scope, got: $uncaughtFailures"
@@ -1040,7 +1070,9 @@ class MultiStreamControlClientTest {
 
             val error = failure.await() as ControlMessage.ErrorMessage
             assertEquals("TRANSPORT_FAILURE", error.code)
-            assertEquals(1, fakeSocket.closeCount.get())
+            awaitCondition("the socket to be closed once") {
+                fakeSocket.closeCount.get() == 1
+            }
         } finally {
             scope.cancel()
         }
