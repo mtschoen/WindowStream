@@ -110,14 +110,21 @@ override; build only the `net8.0` target framework of `WindowStream.Cli` (`-f ne
 run time even though it restores and compiles.
 
 The Android viewer needs `ANDROID_HOME` set to a local Android SDK install (`compileSdk 36`, matching `compileSdk`/`targetSdk` in
-`viewer/WindowStreamViewer/app/build.gradle.kts`) and a JDK 17 toolchain (the `sourceCompatibility`/`targetCompatibility`/`jvmTarget` the app module
-declares). Build and verify both flavors:
+`viewer/WindowStreamViewer/app/build.gradle.kts`). The app module declares `sourceCompatibility`/`targetCompatibility`/`jvmTarget` 17, but that is the
+bytecode target, not a required toolchain: any JDK the Gradle wrapper accepts will do. On chonkers only Adoptium **JDK 21** works, because the `java`
+on PATH is 26 and Android Studio's bundled JBR is 25, and Gradle 8.11.1 rejects both - the JBR rejection in particular surfaces as a failure whose
+entire "What went wrong" body is the string `25.0.3`. Build and verify both flavors:
 
 ```bash
 cd viewer/WindowStreamViewer
 ./gradlew :app:compilePortableDebugKotlin :app:compileGxrDebugKotlin \
+  :app:compilePortableDebugAndroidTestKotlin :app:compileGxrDebugAndroidTestKotlin \
   :app:testPortableDebugUnitTest :app:testGxrDebugUnitTest :app:koverVerify
 ```
+
+`minSdk` is set per flavor: `portable` reaches down to **29** so it installs on pre-API-30 phones (a Galaxy S9 on Android 10 is the reference device),
+while `gxr` stays at **34** because Jetpack XR only exists there. Anything in `src/main/` that touches an API above 29 therefore needs a runtime guard
+even though `compileSdk` is 36.
 
 ## Test (100% line + branch coverage gate)
 
@@ -152,6 +159,11 @@ e.g. `tools\latency-test -Duration 5 -Hwnd 12345`.)
 
 The script handles adb wifi connect, source-window detection, server launch, and a 4-second frame-flow probe before asking you to go on-head.
 Diagnostics on every common failure mode (no HMD, no source window, WGC capture failed, network blocked).
+
+`-Gxr` measures the immersive (Full Space) path and **requires an operator step**: `MainActivity` always starts as a 2D Home Space window, and Full
+Space is reachable only through the tab bar's `⛶` toggle, so the step-6 gate makes you type `immersive` to confirm you entered it rather than
+accepting a reflex ENTER. That gate is deliberate — the alternative is a run that silently records the 2D path and labels it immersive, which would
+corrupt the 2D-vs-immersive comparison this file is built on. Without `-Gxr` the run measures the portable `DemoActivity` path.
 
 ### Latency baseline & ground truth metrics
 
@@ -475,6 +487,18 @@ pretends to verify behavior. Shared fixtures and warm external state are the lev
 
 Project-specific test notes:
 
+- **CI covers the viewer's compile and unit tests, but never runs the instrumented ones.** `.gitea/workflows/ci.yml`'s `Viewer (Android/Gradle)` job
+  compile-checks both flavors' main and androidTest source sets, runs both unit-test tasks, and enforces `koverVerify` — but the runner has no device,
+  so `LoopbackEndToEndTest` is compiled and never executed. That gap is not theoretical: it hid an `ECONNREFUSED` regression that unit tests,
+  `koverVerify`, the CI job and two reviews all passed, and only an emulator run caught. If your change touches `src/androidTest/`, run it yourself:
+
+  ```bash
+  cd viewer/WindowStreamViewer && ./gradlew :app:connectedPortableDebugAndroidTest
+  ```
+
+- **Loopback tests must agree on an address family.** `InetAddress.getLoopbackAddress()` resolves to the IPv6 `::1` on API 36, so a fake server bound
+  with it while the client dials the `127.0.0.1` literal is refused outright, and UDP sent to it never reaches an IPv4-bound receiver — silently.
+  `FakeWindowStreamServer.IPV4_LOOPBACK` exists so the bind sites and the test's dial cannot drift apart; use it rather than a fresh literal.
 - **Integration tests live at `tests/WindowStream.Integration.Tests/`**, `#if WINDOWS`-gated or skipped when hardware is absent (no NVIDIA driver →
   NVENC init skips; no mDNS loopback → that test skips).
 - **Notepad cleanup** — Windows 11's Store-packaged Notepad makes `Process.Start("notepad.exe")` return a launcher that exits immediately. Use the
