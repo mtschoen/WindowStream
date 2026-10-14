@@ -158,7 +158,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Detect toolchain baked into the runner image
+        id: baked
+        shell: bash
+        run: bash ci/baked-toolchain.sh node
       - uses: actions/setup-node@v4
+        if: steps.baked.outputs.node != 'true'
         with:
           node-version: 20
       - name: markdownlint
@@ -170,7 +175,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Detect toolchain baked into the runner image
+        id: baked
+        shell: bash
+        run: bash ci/baked-toolchain.sh node
       - uses: actions/setup-node@v4
+        if: steps.baked.outputs.node != 'true'
         with:
           node-version: 20
       - name: jsonlint
