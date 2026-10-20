@@ -117,7 +117,7 @@ public sealed class WorkerProcessIntegrationTests
 
             var workerStartInfo = new ProcessStartInfo("dotnet")
             {
-                Arguments = $"run --project \"{cliCsproj}\" -f net8.0-windows10.0.19041.0 -- "
+                Arguments = $"run --project \"{cliCsproj}\" -f net10.0-windows10.0.19041.0 -- "
                             + $"worker --hwnd {hwnd} --stream-id 1 --pipe-name {pipeName} "
                             + $"--encoder-options {EscapeShellArgument(encoderOptionsJson)}",
                 UseShellExecute = false,

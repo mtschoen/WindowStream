@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Lets net8.0-windows10.0.19041.0 targets restore on Linux without a per-run -p: override.
+    <!-- Lets net10.0-windows10.0.19041.0 targets restore on Linux without a per-run -p: override.
          This is restoration/build-only and does not touch coverage collection or thresholds -
          those stay unconditional per the AGENTS.md "Coverage gate configuration" note. -->
     <EnableWindowsTargeting Condition="'$(OS)' != 'Windows_NT'">true</EnableWindowsTargeting>

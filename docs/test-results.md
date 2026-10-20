@@ -240,7 +240,7 @@ M5 manual-smoke checkpoint **complete (2026-05-09)**: live demo from Unity 6.0 4
 
 ```bash
 # Server (CLI v2 coordinator — no --hwnd flag)
-dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 \
+dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 \
     --no-build -- serve > server.log 2>&1
 
 # Viewer (DemoActivity intent, portable flavor)

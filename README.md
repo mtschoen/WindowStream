@@ -74,8 +74,8 @@ See [`AGENTS.md`](AGENTS.md) for the current architecture and server-side pipeli
 
 - **Protocol:** TCP for control (`HELLO`, `SERVER_HELLO`, `VIEWER_READY`, `OPEN_STREAM`, `STREAM_STARTED`, `REQUEST_KEYFRAME`, `HEARTBEAT`,
   `KEY_EVENT`, all JSON-framed with a length prefix) + UDP for video (fragmented H.264 payloads with sequence/stream headers).
-- **Server:** `WindowStream.Core` (capture / encode / session state + the coordinator/worker hosting layer, multi-targeted `net8.0` +
-  `net8.0-windows10.0.19041.0`) + `WindowStream.Cli` (one binary, three verbs: `serve` coordinator, `worker`, `list`).
+- **Server:** `WindowStream.Core` (capture / encode / session state + the coordinator/worker hosting layer, multi-targeted `net10.0` +
+  `net10.0-windows10.0.19041.0`) + `WindowStream.Cli` (one binary, three verbs: `serve` coordinator, `worker`, `list`).
 - **Viewer:** single Gradle Android module, two flavors (`gxr`, `portable`). Shared code for discovery, control protocol, UDP transport,
   MediaCodec decode. Flavor-specific LAUNCHER activity.
 - **Tests:** 100% line + branch coverage gate enforced on `WindowStream.Core` via Coverlet and on the viewer via Kover (lifecycle entry
@@ -90,9 +90,9 @@ See [`AGENTS.md`](AGENTS.md) for the current architecture and server-side pipeli
 dotnet restore
 dotnet build
 # list candidate source windows
-dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 -- list
+dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 -- list
 # start the coordinator (the viewer picks which window to stream)
-dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 -- serve
+dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 -- serve
 ```
 
 Note the TCP/UDP ports printed in the banner, add Windows Firewall allow rules for them, make sure your LAN is on the `Private` network

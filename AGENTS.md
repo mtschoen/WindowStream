@@ -2,7 +2,7 @@
 
 ## Repository layout
 
-- `src/WindowStream.Core/` — multi-targeted library (`net8.0`, `net8.0-windows10.0.19041.0`). Protocol, session, discovery, capture/encode interfaces.
+- `src/WindowStream.Core/` — multi-targeted library (`net10.0`, `net10.0-windows10.0.19041.0`). Protocol, session, discovery, capture/encode interfaces.
 - `src/WindowStreamServer/` — .NET MAUI picker GUI (Windows target in v1).
 - `src/WindowStream.Cli/` — headless console application.
 - `tests/WindowStream.Core.Tests/` — unit tests (xUnit, Coverlet).
@@ -101,12 +101,12 @@ Only a slice of the solution targets Linux. `WindowStreamServer`, `WindowStream.
 
 ```bash
 dotnet build src/WindowStream.Core
-dotnet build src/WindowStream.Cli -f net8.0
+dotnet build src/WindowStream.Cli -f net10.0
 dotnet test tests/WindowStream.Core.Tests
 ```
 
-`Directory.Build.props` sets `EnableWindowsTargeting` on non-Windows hosts, so `net8.0-windows10.0.19041.0` targets restore without a per-run `-p:`
-override; build only the `net8.0` target framework of `WindowStream.Cli` (`-f net8.0`) since the Windows-flavored build still requires Windows APIs at
+`Directory.Build.props` sets `EnableWindowsTargeting` on non-Windows hosts, so `net10.0-windows10.0.19041.0` targets restore without a per-run `-p:`
+override; build only the `net10.0` target framework of `WindowStream.Cli` (`-f net10.0`) since the Windows-flavored build still requires Windows APIs at
 run time even though it restores and compiles.
 
 The Android viewer needs `ANDROID_HOME` set to a local Android SDK install (`compileSdk 36`, matching `compileSdk`/`targetSdk` in
@@ -203,7 +203,7 @@ against four surfaces:
 
 ```powershell
 $env:WINDOWSTREAM_NVENC_SURFACES = '4'
-dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 -- serve
+dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 -- serve
 ```
 
 Android applications cannot receive a practical per-launch shell environment override, so the viewer variable is captured in `BuildConfig` when
@@ -245,7 +245,7 @@ The manual recipe below is the fallback when the script itself is broken or you 
 4. Start the server (v2 coordinator — `serve` takes no `--hwnd` arg; the viewer picks the window remotely via OPEN_STREAM):
 
    ```bash
-   dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 -- serve
+   dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 -- serve
    ```
 
    The coordinator advertises via mDNS as `<MachineName>._windowstream._tcp` and lists capturable windows in `ServerHello`; the viewer drives
@@ -253,7 +253,7 @@ The manual recipe below is the fallback when the script itself is broken or you 
    `selectedWindowHwnds` adb intent extra below:
 
    ```bash
-   dotnet run --project src/WindowStream.Cli -f net8.0-windows10.0.19041.0 -- list
+   dotnet run --project src/WindowStream.Cli -f net10.0-windows10.0.19041.0 -- list
    # pick HWNDs with active content and even width/height (NV12 needs even
    # dims; sws_scale is gone post-M4, but odd-dim hasn't been re-verified
    # against the GPU video processor + NVENC path — pick even for safety).
@@ -515,8 +515,8 @@ Project-specific test notes:
 
 - **FFmpeg native DLLs** — v1 stopgap copies them from `$(ProgramFiles)\obs-studio\bin\64bit\` if OBS is installed. Replace with a BtbN-builds
   MSBuild downloader target (planned follow-up). Until then, install OBS Studio OR set `WINDOWSTREAM_SKIP_NVENC=1` to skip encoder-dependent tests.
-- **MAUI and .NET 10** — the MAUI workload on this machine is `.NET 10` era. `WindowStreamServer` targets `net10.0-windows10.0.19041.0` while the rest
-  of the solution is `net8.0[;-windows10.0.19041.0]`. Don't try to force the server to `net8.0-windows` — MAUI will refuse.
+- **MAUI and .NET 10** — the whole solution targets .NET 10. `WindowStreamServer` targets `net10.0-windows10.0.19041.0` and the rest of the solution
+  is `net10.0[;-windows10.0.19041.0]`. Don't try to force the server to `net10.0-windows` — MAUI will refuse.
 - **Android SDK** — only `android-36` is installed; `compileSdk`/`targetSdk` are pinned to 36 accordingly. If you add emulator integration work,
   pre-download system images with `sdkmanager` before fanning out agents.
 

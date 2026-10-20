@@ -75,7 +75,7 @@ $ViewerPkg  = 'com.mtschoen.windowstream.viewer'
 $LaunchActivity = if ($Gxr) { "$ViewerPkg/.app.MainActivity" } else { "$ViewerPkg/.demo.DemoActivity" }
 
 $RepoRoot   = Resolve-Path (Join-Path $PSScriptRoot '..')
-$CliExe     = Join-Path $RepoRoot 'src\WindowStream.Cli\bin\Release\net8.0-windows10.0.19041.0\windowstream.exe'
+$CliExe     = Join-Path $RepoRoot 'src\WindowStream.Cli\bin\Release\net10.0-windows10.0.19041.0\windowstream.exe'
 $ConfigFile = Join-Path $PSScriptRoot '.latency-test-config.json'
 
 function Fail($message) {

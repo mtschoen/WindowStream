@@ -52,7 +52,7 @@ public sealed class CliServices : ICliServices
 #else
         throw new PlatformNotSupportedException(
             "windowstream serve requires the Windows target framework. "
-            + "Rebuild with -f net8.0-windows10.0.19041.0.");
+            + "Rebuild with -f net10.0-windows10.0.19041.0.");
 #endif
     }
 }
