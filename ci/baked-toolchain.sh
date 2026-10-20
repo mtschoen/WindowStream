@@ -6,12 +6,13 @@
 # version lives in the monorepo's runner manifest.
 #
 # Usage: ci/baked-toolchain.sh TOOL... where each TOOL is one of node,
-# python and shellcheck. It writes TOOL=true|false to $GITHUB_OUTPUT for each one. A baked
+# python, shellcheck and markdownlint_cli2. It writes TOOL=true|false to $GITHUB_OUTPUT for each one. A baked
 # node or python is also prepended to $GITHUB_PATH, as actions/setup-node and
 # actions/setup-python would do. Outside the fleet image (no image.env, or an
 # image built before a tool was baked) every tool reports false and the
 # workflow's own setup step runs as before. A probe counts only when its
-# command exits zero and prints the pinned version.
+# command exits zero and prints the pinned version (markdownlint_cli2 is the
+# exception: it exits 2 without files, so only its banner counts).
 set -euo pipefail
 
 image_env=${FLEET_IMAGE_ENV:-/usr/local/share/fleet-runner/image.env}
@@ -49,6 +50,14 @@ baked() {
       [[ -n "${SHELLCHECK_MAJOR:-}" ]] \
         && version="$(version_output shellcheck --version)" \
         && [[ "$version" == *"version: $SHELLCHECK_MAJOR."* ]]
+      ;;
+    markdownlint_cli2)
+      # `markdownlint-cli2 --help` prints the banner but exits 2, so the
+      # banner on its first line is the whole probe.
+      [[ -n "${MARKDOWNLINT_CLI2_VERSION:-}" ]] \
+        && command -v markdownlint-cli2 > /dev/null \
+        && version="$(markdownlint-cli2 --help 2>&1 | head -n 1 || true)" \
+        && [[ "$version" == "markdownlint-cli2 v$MARKDOWNLINT_CLI2_VERSION "* ]]
       ;;
     *)
       printf 'unknown toolchain: %s\n' "$1" >&2

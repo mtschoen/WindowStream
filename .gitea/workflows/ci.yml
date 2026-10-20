@@ -161,13 +161,17 @@ jobs:
       - name: Detect toolchain baked into the runner image
         id: baked
         shell: bash
-        run: bash ci/baked-toolchain.sh node
+        run: bash ci/baked-toolchain.sh node markdownlint_cli2
       - uses: actions/setup-node@v4
-        if: steps.baked.outputs.node != 'true'
+        if: steps.baked.outputs.node != 'true' && steps.baked.outputs.markdownlint_cli2 != 'true'
         with:
           node-version: 24
-      - name: markdownlint
-        run: npx -y markdownlint-cli '**/*.md' --ignore node_modules
+      - name: markdownlint (baked markdownlint-cli2)
+        if: steps.baked.outputs.markdownlint_cli2 == 'true'
+        run: markdownlint-cli2
+      - name: markdownlint (npm fallback, version of the fleet image)
+        if: steps.baked.outputs.markdownlint_cli2 != 'true'
+        run: npx -y markdownlint-cli2@0.23.3
 
   lint-json:
     name: JSON lint

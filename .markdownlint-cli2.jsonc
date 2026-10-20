@@ -1,0 +1,8 @@
+{
+  // Rules stay in .markdownlint.json, which markdownlint-cli2 also reads.
+  // Globs and ignores replace the old markdownlint-cli arguments and
+  // .markdownlintignore (CLAUDE.md and GEMINI.md are one-line pointers). markdownlint-cli
+  // skipped dot directories; .gitea holds the pull request template.
+  "globs": ["**/*.md"],
+  "ignores": ["node_modules", "CLAUDE.md", "GEMINI.md", ".gitea"]
+}
