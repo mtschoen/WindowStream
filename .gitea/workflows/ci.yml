@@ -188,4 +188,4 @@ jobs:
         with:
           node-version: 24
       - name: jsonlint
-        run: git ls-files '*.json' | xargs -n 1 npx -y jsonlint -q
+        run: git ls-files '*.json' | xargs -n 1 jsonlint -q
