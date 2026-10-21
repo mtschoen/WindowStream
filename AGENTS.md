@@ -554,3 +554,11 @@ directly — do NOT use `npx aislop`, which pulls upstream from npm with no C# s
 
 To refresh the pinned binary after new commits land on the fork branch:
 `pnpm add -g --allow-build=aislop "github:mtschoen/aislop#feat/csharp-support"`
+
+## Quality gate: JetBrains InspectCode
+
+CI's `Build + Test (Windows)` job runs `jb inspectcode` over `WindowStream.sln` at the fleet pin (resolved from the runner tool store, never
+installed at job time) and gates the report with `ci/inspect-gate.ps1`. The gate counts findings under `src/` and `tests/` by rule and fails on any
+rule above its allowance in `$Baseline`; the baseline is a worklist of known residuals, so lower it in the same commit that fixes one. It is
+PowerShell because the Windows runner has no python. `jb` is only reliable here on Windows (the MAUI server cannot load elsewhere); a Linux run
+over `WindowStream.Core`, `WindowStream.Cli` and `WindowStream.Core.Tests` reproduces most findings.

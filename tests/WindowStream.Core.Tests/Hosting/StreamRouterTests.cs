@@ -159,12 +159,11 @@ public sealed class StreamRouterTests
     {
         var time = new FakeTimeProvider();
         var sink = Channel.CreateUnbounded<TaggedChunk>();
-        var stalls = new List<(int, StallCause)>();
         var resumed = new List<(int StreamId, long Duration)>();
         var router = new StreamRouter(
             sink,
             (_, _) => { },
-            (streamId, cause) => stalls.Add((streamId, cause)),
+            (_, _) => { },
             (streamId, duration) => resumed.Add((streamId, duration)),
             time);
         router.RecordChunkForTest(7);

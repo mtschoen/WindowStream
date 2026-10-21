@@ -56,7 +56,8 @@ public sealed class FFmpegNvencEncoder : IVideoEncoder, IFrameTexturePool
     [ExcludeFromCodeCoverage(Justification = "Delegates to ValidatePreConfigureState (tested) and OpenCodecAndAssignOptions (native, Phase 12).")]
     public void Configure(EncoderOptions options)
     {
-        ValidatePreConfigureState(options);
+        ArgumentNullException.ThrowIfNull(options);
+        ValidatePreConfigureState();
         _sharedDeviceManager = new Direct3D11DeviceManager();
         _ownsSharedDeviceManager = true;
         OpenCodecAndAssignOptions(options);
@@ -65,7 +66,8 @@ public sealed class FFmpegNvencEncoder : IVideoEncoder, IFrameTexturePool
     [ExcludeFromCodeCoverage(Justification = "Delegates to ValidatePreConfigureState (tested) and OpenCodecAndAssignOptions (native, Phase 12).")]
     public void Configure(EncoderOptions options, Direct3D11DeviceManager? deviceManager)
     {
-        ValidatePreConfigureState(options);
+        ArgumentNullException.ThrowIfNull(options);
+        ValidatePreConfigureState();
         if (deviceManager is null)
         {
             _sharedDeviceManager = new Direct3D11DeviceManager();
@@ -79,9 +81,8 @@ public sealed class FFmpegNvencEncoder : IVideoEncoder, IFrameTexturePool
         OpenCodecAndAssignOptions(options);
     }
 
-    internal void ValidatePreConfigureState(EncoderOptions options)
+    internal void ValidatePreConfigureState()
     {
-        ArgumentNullException.ThrowIfNull(options);
         if (_options is not null) throw new InvalidOperationException("Configure already called.");
         _nativeLoader.EnsureLoaded();
     }

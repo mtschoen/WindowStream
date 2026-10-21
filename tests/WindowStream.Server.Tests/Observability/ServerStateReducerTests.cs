@@ -1,3 +1,4 @@
+using WindowStream.Core.Capture.Detection;
 using WindowStream.Core.Observability;
 using WindowStream.Server.Observability;
 using Xunit;
@@ -78,10 +79,10 @@ public class ServerStateReducerTests
     {
         ServerStateReducer reducer = new();
         reducer.Apply(new PipelineEvent.OpenStreamReceived(1, 7));
-        reducer.Apply(new PipelineEvent.SourceStalled(1, WindowStream.Core.Capture.Detection.StallCause.SourceStalled, 500));
+        reducer.Apply(new PipelineEvent.SourceStalled(1, StallCause.SourceStalled, 500));
         var row = reducer.State.Streams[1];
         Assert.True(row.IsStalled);
-        Assert.Equal(WindowStream.Core.Capture.Detection.StallCause.SourceStalled, row.StallCause);
+        Assert.Equal(StallCause.SourceStalled, row.StallCause);
     }
 
     [Fact]
@@ -89,7 +90,7 @@ public class ServerStateReducerTests
     {
         ServerStateReducer reducer = new();
         reducer.Apply(new PipelineEvent.OpenStreamReceived(1, 7));
-        reducer.Apply(new PipelineEvent.SourceStalled(1, WindowStream.Core.Capture.Detection.StallCause.NeverStarted, 1000));
+        reducer.Apply(new PipelineEvent.SourceStalled(1, StallCause.NeverStarted, 1000));
         reducer.Apply(new PipelineEvent.SourceResumed(1, 1200));
         var row = reducer.State.Streams[1];
         Assert.False(row.IsStalled);

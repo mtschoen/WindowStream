@@ -65,6 +65,33 @@ jobs:
         run: |
           dotnet test tests/WindowStream.Core.Tests/WindowStream.Core.Tests.csproj -c Release --no-build -v normal
           dotnet test tests/WindowStream.Server.Tests/WindowStream.Server.Tests.csproj -c Release --no-build -v normal
+      - name: Select runner-provisioned jb
+        shell: pwsh
+        # Selects the jb (JetBrains.ReSharper.GlobalTools) the runner provisions at the
+        # fleet pin from its version-addressed tool store; nothing is downloaded or
+        # installed at job time. A missing store or tool is a runner provisioning bug
+        # (run runner-converge), never a reason to fall back to `dotnet tool install`.
+        run: |
+          if (-not $env:SCHOEN_LAB_TOOL_STORE_ROOT) { throw "Runner tool store is not configured" }
+          $resolver = Join-Path $env:SCHOEN_LAB_TOOL_STORE_ROOT "resolver/use-tool.ps1"
+          & pwsh -NoProfile -File $resolver jb --add-to-path
+          if ($LASTEXITCODE -ne 0) { throw "jb is not provisioned; run runner-converge" }
+      - name: JetBrains InspectCode (deep lint gate)
+        shell: pwsh
+        # Runs in the Windows job because the MAUI server and the windows target
+        # frameworks cannot be loaded off Windows. Inspects the Release configuration
+        # this job just built and restored (with the win-x64 runtime pack). Findings are
+        # gated by ci/inspect-gate.ps1 against its documented BASELINE; the runner has
+        # no python, hence PowerShell. jb takes option values with '='.
+        run: |
+          pwsh -NoProfile -File ci/inspect-gate.Tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "inspect-gate regression tests failed ($LASTEXITCODE)" }
+          $report = Join-Path $env:RUNNER_TEMP 'jb-report.sarif'
+          jb inspectcode WindowStream.sln -o="$report" --severity=WARNING --no-updates `
+            --caches-home="$env:RUNNER_TEMP\jb-caches" --properties:Configuration=Release
+          if ($LASTEXITCODE -ne 0) { throw "jb inspectcode failed ($LASTEXITCODE)" }
+          pwsh -NoProfile -File ci/inspect-gate.ps1 -ReportPath $report
+          if ($LASTEXITCODE -ne 0) { throw "jb inspectcode gate failed ($LASTEXITCODE)" }
       - name: Post coverage status
         if: always()
         shell: pwsh

@@ -29,10 +29,10 @@ public sealed class FFmpegNvencEncoderConstructionTests
     }
 
     [Fact]
-    public async Task ValidatePreConfigureState_Null_Throws()
+    public async Task Configure_Null_Throws()
     {
         await using var encoder = new FFmpegNvencEncoder(new DummyLoader());
-        Assert.Throws<ArgumentNullException>(() => encoder.ValidatePreConfigureState(null!));
+        Assert.Throws<ArgumentNullException>(() => encoder.Configure(null!));
     }
 
     [Fact]
@@ -40,14 +40,14 @@ public sealed class FFmpegNvencEncoderConstructionTests
     {
         await using var encoder = new FFmpegNvencEncoder(new DummyLoader());
         encoder.SimulateConfiguredForTest(SampleOptions());
-        Assert.Throws<InvalidOperationException>(() => encoder.ValidatePreConfigureState(SampleOptions()));
+        Assert.Throws<InvalidOperationException>(() => encoder.ValidatePreConfigureState());
     }
 
     [Fact]
     public async Task ValidatePreConfigureState_LoaderFails_PropagatesException()
     {
         await using var encoder = new FFmpegNvencEncoder(new FailingLoader());
-        Assert.Throws<EncoderException>(() => encoder.ValidatePreConfigureState(SampleOptions()));
+        Assert.Throws<EncoderException>(() => encoder.ValidatePreConfigureState());
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public sealed class FFmpegNvencEncoderConstructionTests
     {
         await using var encoder = new FFmpegNvencEncoder(new DummyLoader());
         // Should not throw — DummyLoader succeeds and options is null
-        encoder.ValidatePreConfigureState(SampleOptions());
+        encoder.ValidatePreConfigureState();
     }
 
     [Fact]

@@ -169,7 +169,7 @@ public sealed class NalReassemblerTests
         {
             var flags = i == fragmentTotal - 1 ? PacketFlags.LastFragment : PacketFlags.None;
             PacketHeader header = new(1, 100, 5000, flags, i, fragmentTotal);
-            result = reassembler.Offer(header, new byte[] { (byte)(i % 251) });
+            result = reassembler.Offer(header, new[] { (byte)(i % 251) });
         }
         Assert.NotNull(result);
         Assert.Equal(fragmentTotal, result.Value.NalUnit.Length);

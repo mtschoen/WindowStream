@@ -16,8 +16,8 @@ public sealed class NalFragmenterTests
             isIdrFrame: false,
             nalUnit: nalUnit));
         Assert.Single(packets);
-        Assert.Equal(0, (int)packets[0].Header.FragmentIndex);
-        Assert.Equal(1, (int)packets[0].Header.FragmentTotal);
+        Assert.Equal(0, packets[0].Header.FragmentIndex);
+        Assert.Equal(1, packets[0].Header.FragmentTotal);
         Assert.True(packets[0].Header.IsLastFragment);
         Assert.False(packets[0].Header.IsIdrFrame);
         Assert.Equal(nalUnit, packets[0].Payload.ToArray());
@@ -51,8 +51,8 @@ public sealed class NalFragmenterTests
         Assert.Equal(3, packets.Count);
         for (var index = 0; index < packets.Count; index++)
         {
-            Assert.Equal(index, (int)packets[index].Header.FragmentIndex);
-            Assert.Equal(3, (int)packets[index].Header.FragmentTotal);
+            Assert.Equal(index, packets[index].Header.FragmentIndex);
+            Assert.Equal(3, packets[index].Header.FragmentTotal);
         }
     }
 
@@ -132,8 +132,8 @@ public sealed class NalFragmenterTests
             isIdrFrame: true, nalUnit: nalUnit));
 
         Assert.Equal(334, packets.Count);
-        Assert.Equal(334, (int)packets[0].Header.FragmentTotal);
-        Assert.Equal(333, (int)packets[^1].Header.FragmentIndex);
+        Assert.Equal(334, packets[0].Header.FragmentTotal);
+        Assert.Equal(333, packets[^1].Header.FragmentIndex);
 
         FakeClock clock = new();
         NalReassembler reassembler = new(clock, TimeSpan.FromSeconds(1));

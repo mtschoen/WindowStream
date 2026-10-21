@@ -45,7 +45,8 @@ public class WindowStreamFileLoggingTests
         }
 
         var fileContents = Directory.GetFiles(directory, "server-*.jsonl")
-            .Select(file => File.ReadAllText(file, Encoding.UTF8));
+            .Select(file => File.ReadAllText(file, Encoding.UTF8))
+            .ToArray();
 
         Assert.Contains(fileContents, contents => contents.Contains(informationMarker, StringComparison.Ordinal));
         Assert.DoesNotContain(fileContents, contents => contents.Contains(debugMarker, StringComparison.Ordinal));

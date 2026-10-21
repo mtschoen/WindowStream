@@ -131,12 +131,11 @@ public sealed class SourceStallDetectionTests
         var time = new FakeTimeProvider();
         var sink = Channel.CreateUnbounded<TaggedChunk>();
         var stalls = new List<(int StreamId, StallCause Cause)>();
-        var resumed = new List<int>();
         var router = new StreamRouter(
             sink,
             (_, _) => { },
             (id, cause) => stalls.Add((id, cause)),
-            (id, _) => resumed.Add(id),
+            (_, _) => { },
             time);
 
         // Write one chunk to a MemoryStream, then wrap it in a stream that blocks

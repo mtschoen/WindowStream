@@ -64,8 +64,8 @@ public sealed class PacketHeaderTests
 
         var parsed = PacketHeader.Parse(buffer);
         Assert.Equal(original, parsed);
-        Assert.Equal(299, (int)parsed.FragmentIndex);
-        Assert.Equal(300, (int)parsed.FragmentTotal);
+        Assert.Equal(299, parsed.FragmentIndex);
+        Assert.Equal(300, parsed.FragmentTotal);
     }
 
     [Fact]
