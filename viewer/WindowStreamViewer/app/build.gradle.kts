@@ -9,6 +9,9 @@ plugins {
 android {
     namespace = "com.mtschoen.windowstream.viewer"
     compileSdk = 36
+    // Pinned to the build-tools the fleet linux-android runner image bakes. Left unset, the
+    // Android Gradle plugin picks its own default (35.0.0 for 8.9.1) and downloads it at job time.
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.mtschoen.windowstream.viewer"
