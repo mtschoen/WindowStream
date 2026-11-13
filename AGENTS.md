@@ -497,6 +497,11 @@ Project-specific test notes:
   tools/device-test.sh
   ```
 
+  The job targets the fleet's `linux-android` runner label (JDK 17, `ANDROID_HOME` with `platforms;android-36`, `build-tools;36.0.0`,
+  and `platform-tools`, and a mounted `GRADLE_USER_HOME`). A read-only preflight step verifies those inputs before launching
+  Gradle and installs nothing at run time (note: the current runner image still lacks `platform-tools`, tracked in schoen-lab#5114,
+  so the preflight rejects unprovisioned runs until that producer image update lands).
+
 - **`tools/device-test.sh` runs the instrumented tests on one attached phone.** The Galaxy S9 on llamabox (API 29) is the reference device; any attached
   phone on API 29 or newer works on a dev machine. The wrapper exists because every machine has its own debug keystore: it uninstalls both viewer
   packages first, since an install over a build signed elsewhere fails and `am instrument` would then run the old build. It also locks the device

@@ -140,32 +140,60 @@ jobs:
 
   viewer:
     name: Viewer (Android/Gradle)
-    runs-on: ubuntu-latest
+    runs-on: linux-android
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Set up JDK 17
-        # Pinned explicitly, not left to the runner image's default JDK: the Gradle 8.11.1 wrapper
-        # this project uses does not run on Java 25/26, and 17 is also what AGENTS.md pins the app
-        # module's sourceCompatibility/targetCompatibility/jvmTarget to.
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Set up Android SDK
-        # setup-android only installs "tools platform-tools" by default; the compileSdk/build-tools
-        # package needed to compile this app comes from the sdkmanager step below.
-        uses: android-actions/setup-android@v4
-        with:
-          packages: ""
-      - name: Install Android SDK platform and build-tools
-        # compileSdk/targetSdk are pinned to 36 (AGENTS.md "Android SDK" - only android-36 is
-        # installed on dev machines); build-tools 36.0.0 matches it.
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Set up Gradle
-        # Caches the Gradle User Home (dependencies, wrapper distributions, build cache) via the
-        # runner's actions cache backend, the same mechanism actions/cache@v4 already uses above.
-        uses: gradle/actions/setup-gradle@v4
+      - name: Verify provisioned toolchain
+        # The linux-android runner image provides JDK 17, the Android SDK (compileSdk 36 platform,
+        # build-tools, and platform-tools) and the Gradle user home mount. This step only reports
+        # and checks them; it never installs anything.
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${JAVA_HOME:?JAVA_HOME is not set: the runner image does not provide the JDK}"
+          if [ ! -x "$JAVA_HOME/bin/java" ]; then
+            echo "JAVA_HOME ($JAVA_HOME) does not contain an executable bin/java" >&2
+            exit 1
+          fi
+          java_version=$("$JAVA_HOME/bin/java" -version 2>&1)
+          printf '%s\n' "$java_version"
+          if ! grep -q '"17\.' <<< "$java_version"; then
+            echo "Runner provisioning error: JDK 17 is required" >&2
+            exit 1
+          fi
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "ANDROID_HOME is not set: the runner image does not provide the Android SDK" >&2
+            exit 1
+          fi
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "ANDROID_HOME ($ANDROID_HOME) is not a directory" >&2
+            exit 1
+          fi
+          if [ -z "${GRADLE_USER_HOME:-}" ]; then
+            echo "GRADLE_USER_HOME is not set: the runner does not mount a Gradle user home" >&2
+            exit 1
+          fi
+          if [ ! -d "$GRADLE_USER_HOME" ] || [ ! -w "$GRADLE_USER_HOME" ]; then
+            echo "GRADLE_USER_HOME ($GRADLE_USER_HOME) is not a writable directory" >&2
+            exit 1
+          fi
+          if ! command -v sdkmanager >/dev/null; then
+            echo "sdkmanager is not on PATH: the runner image does not provide the Android cmdline-tools" >&2
+            exit 1
+          fi
+          installed_packages=$(sdkmanager --list_installed)
+          printf '%s\n' "$installed_packages"
+          for required_package in 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'; do
+            awk -F '|' -v required="$required_package" '
+              { identifier=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", identifier) }
+              identifier == required { found=1 }
+              END { exit !found }
+            ' <<< "$installed_packages" || {
+              echo "Runner provisioning error: missing $required_package" >&2
+              exit 1
+            }
+          done
       - name: Compile, unit test, and verify coverage (both flavors)
         working-directory: viewer/WindowStreamViewer
         # Mirrors AGENTS.md "Building on Linux": both flavors must compile, both flavors' unit
