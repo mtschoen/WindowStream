@@ -490,11 +490,17 @@ Project-specific test notes:
 - **CI covers the viewer's compile and unit tests, but never runs the instrumented ones.** `.gitea/workflows/ci.yml`'s `Viewer (Android/Gradle)` job
   compile-checks both flavors' main and androidTest source sets, runs both unit-test tasks, and enforces `koverVerify` — but the runner has no device,
   so `LoopbackEndToEndTest` is compiled and never executed. That gap is not theoretical: it hid an `ECONNREFUSED` regression that unit tests,
-  `koverVerify`, the CI job and two reviews all passed, and only an emulator run caught. If your change touches `src/androidTest/`, run it yourself:
+  `koverVerify`, the CI job and two reviews all passed, and only an emulator run caught. If your change touches `src/androidTest/`, run
+  it yourself with the wrapper:
 
   ```bash
-  cd viewer/WindowStreamViewer && ./gradlew :app:connectedPortableDebugAndroidTest
+  tools/device-test.sh
   ```
+
+- **`tools/device-test.sh` runs the instrumented tests on one attached phone.** The Galaxy S9 on llamabox (API 29) is the reference device; any attached
+  phone on API 29 or newer works on a dev machine. The wrapper exists because every machine has its own debug keystore: it uninstalls both viewer
+  packages first, since an install over a build signed elsewhere fails and `am instrument` would then run the old build. It also locks the device
+  against concurrent runs where `flock` exists. The test does not need the screen awake, so the wrapper leaves device power settings alone.
 
 - **Loopback tests must agree on an address family.** `InetAddress.getLoopbackAddress()` resolves to the IPv6 `::1` on API 36, so a fake server bound
   with it while the client dials the `127.0.0.1` literal is refused outright, and UDP sent to it never reaches an IPv4-bound receiver — silently.
