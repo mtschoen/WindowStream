@@ -1,0 +1,179 @@
+{
+  "tasks": {
+    "project-maintenance": {
+      "runs": [
+        {
+          "automated": [],
+          "head": "d805720f503a20cc5d9600fefcd7658f693fe031",
+          "notes": "PM mechanical checklist (get_maintenance_checklist) fully clean: working tree clean, no temp files, no TODOs, no agents-convention issues, no missing CI/aislop/onsave-hook, no .claude settings issues, no stale worktrees. Two dangling-reference candidates kept as-is after research: project_observability_done.md (false positive - Diagnostics.kt still exists) and project_docs_images_gotcha.md (dead path is a deliberate gone-but-illustrative example). ~36 age_hint-only candidates left untouched per principle 4 (age is a hint, not a gate). WindowStream repo not modified; all edits were to the auto-memory dir.",
+          "rejected": [],
+          "timestamp": "2026-06-21T10:12:08Z",
+          "user_authorized": [
+            {
+              "action": "UPDATE - stripped dead docs/HANDOFF-latency-regression-5-11-ab.md pointer (deleted e4089cc); knowledge verified valid against FFmpegNvencEncoder.cs",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_encoder_pool_ordering_root_cause.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - repointed deleted v1 WindowStream.Cli/Hosting/SessionHostLauncherAdapter.cs (removed a7f165b) to WindowStream.Core/Hosting/CoordinatorLauncher.cs",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_firefox_wgc_silent_fail.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - tools/record-latency-clock.bat -> .ps1 (replaced 050984f)",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_input_present_2026_05_11_measurement.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - removed dead docs/HANDOFF-latency-regression-5-11-ab.md from description + body; noted A/B dropped as stale, open question remains",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_latency_retest_2026_05_23.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - removed dead docs/HANDOFF-linter-rollout.md and docs/HANDOFF-jb-inspectcode-cleanup.md pointers (both deleted 18a5690); outcome already self-documented",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_linter_rollout.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - marked .claude/scripts/ mp4+pngs transient/cleaned; repointed .bat to tools/record-latency-clock-vintage.bat (moved 7466a6f)",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_vintage_input_present_2026_05_10.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "UPDATE - stripped dead docs/HANDOFF-xr-window-manager.md pointer (deleted e4089cc); kept open follow-ups list",
+              "finding": "stale_memory_dangling_reference",
+              "memory": "project_xr_spatial_window_manager.md",
+              "outcome": "edited"
+            },
+            {
+              "action": "DELETE - panel-invisible bug resolved b461970 (transparent 2D Surface, its leading hypothesis); picker superseded by spatial window manager. Removed file + MEMORY.md index line",
+              "finding": "stale_memory_obsolete",
+              "memory": "project_gxr_picker_handoff.md",
+              "outcome": "deleted"
+            },
+            {
+              "action": "UPDATE - trimmed deleted-doc pointers from xr_spatial and linter_rollout index lines; removed gxr_picker_handoff line",
+              "finding": "memory_index_consistency",
+              "memory": "MEMORY.md",
+              "outcome": "edited"
+            }
+          ]
+        },
+        {
+          "automated": [],
+          "head": "b067fc32f360ebcc9cd4a15286814fd1e3b2e0fb",
+          "rejected": [
+            {
+              "action": "force-push not executed, awaiting explicit confirmation",
+              "detail": "gitea 5 ahead / origin 1 ahead. Orchestrator verified origin's only unique commit 86057c8 is byte-identical in patch to gitea's b067fc3 (same author, timestamp, 5/7 line .gitignore change), so no content would be lost",
+              "kind": "mirror_drift",
+              "reason": "force-push is destructive-shaped; confirming with user before executing"
+            },
+            {
+              "action": "no action",
+              "detail": "origin/feat/background-capture-detection: 17 commits, 80 files, adds picker/switcher screens absent from main; may be the rewrite main's live TODO(v2-phase5) comments call for",
+              "kind": "unmerged_branch",
+              "reason": "too large and old to merge or delete blindly"
+            },
+            {
+              "action": "no action",
+              "detail": "~286 MB of tools/feasibility-recording-*.mp4 tracked, referenced by no doc; xr-latency-recording-20260514.mp4 IS cited in docs/test-results.md:64 and excluded",
+              "kind": "large_tracked_files",
+              "reason": "history rewrite is invasive; user decision"
+            },
+            {
+              "action": "did not delete .claude/scripts/ files",
+              "detail": "9 untracked one-off scripts, at least one demonstrably superseded by tools/ copy",
+              "kind": "stale_untracked_duplicate",
+              "reason": "never delete untracked files without reading each; not read this pass"
+            }
+          ],
+          "timestamp": "2026-08-15T07:46:20Z",
+          "user_authorized": [
+            {
+              "action": "deleted global.json.bak",
+              "detail": "untracked backup pinning superseded SDK 10.0.201; live global.json pins 10.0.300",
+              "kind": "stray_file"
+            }
+          ]
+        },
+        {
+          "automated": [
+            {
+              "action": "Completed read-only hygiene and maintenance checklist survey",
+              "detail": "Ran project-tracker maintenance checklist WindowStream --json, project-tracker find-stale-memory --days 30 --json (empty), and manual clean_init_* checks in the isolated worktree; default branch is main, agent shims CLAUDE.md and GEMINI.md match @AGENTS.md, and CI, aislop, and .claude/settings.json are present",
+              "kind": "hygiene_survey"
+            },
+            {
+              "action": "Regenerated ignored aislop agent instruction files and verified init idempotence",
+              "detail": "Ran .\\init.ps1, .\\init.bat, and ./init.sh twice; .claude/AISLOP.md and .claude/CLAUDE.md were restored and tracked .claude/settings.json remained clean",
+              "kind": "clean_init_aislop_docs_missing"
+            },
+            {
+              "action": "Appended this maintenance run to .maintenance.json",
+              "detail": "Preserved the two prior runs from project-tracker maintenance state WindowStream and appended the ac32933f8415c1ae49692bddd523da010af74bed run directly in the isolated worktree without mutating the shared primary checkout",
+              "kind": "maintenance_breadcrumb"
+            }
+          ],
+          "head": "ac32933f8415c1ae49692bddd523da010af74bed",
+          "rejected": [
+            {
+              "action": "Kept 5 live TODO(v2-phase5) comments in DemoActivity.kt",
+              "detail": "viewer/WindowStreamViewer/app/src/main/kotlin/com/mtschoen/windowstream/viewer/demo/DemoActivity.kt:477,483,529,551,584",
+              "kind": "todo_comment",
+              "reason": "DemoActivity still stamps relayed keys with PLACEHOLDER_KEY_STREAM_ID = 1, so the documented condition remains live"
+            },
+            {
+              "action": "Left all 8 non-main remote branches untouched",
+              "detail": "origin/agent/10844-server-fragmenter-loop-dies-on-a, origin/agent/11102-viewer-gxr-replace-the-chrome-ba, origin/ci/merge-train-trigger, origin/feat/gxr-2d-shell, origin/feat/issue-61-drag-resize, origin/feature/linux-server-port, origin/holding/agent/11021-viewer-remove-the-dead-single-st, origin/issue-32-drawer-placement all have unmerged commits vs main",
+              "kind": "unmerged_branch",
+              "reason": "Unmerged work requires owner triage and remote branch deletion is outside the pull request approval boundary"
+            },
+            {
+              "action": "Kept tools/xr-latency-recording-20260514.mp4",
+              "detail": "tools/xr-latency-recording-20260514.mp4 (37.4 MB), cited by docs/test-results.md:64",
+              "kind": "large_tracked_files",
+              "reason": "Previously reviewed and retained as the cited ground-truth latency recording"
+            },
+            {
+              "action": "Left harness and primary-checkout untracked files untouched",
+              "detail": ".llm-harness/ and .markdownlintignore in the job worktree are pr-crew harness files; untracked scratch files in the primary checkout are outside this isolated worktree",
+              "kind": "clean_init_load_bearing_untracked",
+              "reason": "Never delete untracked files without per-item owner approval, and never mutate checkouts outside the isolated worktree"
+            }
+          ],
+          "timestamp": "2026-11-11T00:09:00Z",
+          "user_authorized": [
+            {
+              "action": "Tracked .maintenance.json and replaced the .gitignore rule with !.maintenance.json",
+              "detail": ".gitignore and .maintenance.json; preserves the 2026-06-21 and 2026-08-15 maintenance history alongside this run (submitted for review via this pull request)",
+              "kind": "clean_init_maintenance_json_ignored"
+            },
+            {
+              "action": "Added post-clean restore scripts, deduplicated .claude/settings.json managed hooks, and documented the clean-tree contract",
+              "detail": "init.ps1, init.bat, init.sh, .claude/settings.json, and the Cleaning the working tree section in AGENTS.md (submitted for review via this pull request)",
+              "kind": "clean_init_scripts_missing"
+            },
+            {
+              "action": "Added *.bat text eol=crlf rule and line-ending rationale comments",
+              "detail": ".gitattributes covers tracked .sh and .bat scripts; no .cmd rule added because the repository tracks no .cmd files (submitted for review via this pull request)",
+              "kind": "clean_init_gitattributes_missing"
+            },
+            {
+              "action": "Updated stale .NET 8 and GXR connection/launcher descriptions in README.md",
+              "detail": "README.md lines 41, 43-44, 54-57, 80-81, and 118 updated to .NET 10 (matching global.json and PR #77) and the unified MainActivity/ConnectionSupervisor behavior from PRs #28 and #35 (submitted for review via this pull request)",
+              "kind": "docs_content_drift"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "version": 1
+}

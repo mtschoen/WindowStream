@@ -38,9 +38,10 @@ path for a proof-of-concept.
 
 ## What works today
 
-- **PC side:** Windows 11 + .NET 8 + NVIDIA NVENC. Pick any top-level window by handle, capture it with Windows.Graphics.Capture, encode
+- **PC side:** Windows 11 + .NET 10 + NVIDIA NVENC. Pick any top-level window by handle, capture it with Windows.Graphics.Capture, encode
   H.264, send over TCP (control) + UDP (video).
-- **Galaxy XR viewer** (`gxr` Gradle flavor): immersive `SpatialExternalSurface` panel via Jetpack XR. Floats in world space.
+- **Galaxy XR viewer** (`gxr` Gradle flavor): 2D Home Space window by default, with an immersive `SpatialExternalSurface` spatial window
+  manager on demand via Jetpack XR.
 - **Quest 3 / Android phone / tablet / Galaxy Fold viewer** (`portable` flavor): plain `SurfaceView` renders the stream as a 2D window
   in Horizon OS home space or on a phone screen.
 - **Multi-window:** one coordinator process per PC advertises all its capturable windows over mDNS; the viewer's picker opens as many as
@@ -51,10 +52,10 @@ path for a proof-of-concept.
 
 ## The obvious limitations
 
-- **GXR connection UX is thin.** The portable flavor keeps discovering for the whole session, lists every server in its drawer with a
-  manual `host:port` entry and Retry, survives a server crash, and reconnects through mDNS (reopening the windows it had open) when the
-  server comes back. The GXR flavor still auto-connects to the first mDNS hit with a 30 s timeout and no retry or reconnect; restarting
-  the viewer app is its recovery path today.
+- **Immersive connection controls are minimal.** Both flavors share `MainActivity` and `ConnectionSupervisor` (continuous mDNS discovery,
+  server list, manual `host:port` entry, Retry, crash survival, and mDNS reconnect that reopens active windows). In GXR Full Space the
+  spatial drawer shows connection status and **Retry**; switching servers or entering a manual `host:port` still requires returning to the
+  2D Home Space window.
 - **First-run setup requires admin.** Windows Firewall has to be on the `Private` profile (for mDNS) and firewall rules need to be added
   by hand (the server picks ephemeral ports and does not add rules itself). A binary-scoped rule on `windowstream.exe` covers every
   session; see `AGENTS.md`.
@@ -77,7 +78,7 @@ See [`AGENTS.md`](AGENTS.md) for the current architecture and server-side pipeli
 - **Server:** `WindowStream.Core` (capture / encode / session state + the coordinator/worker hosting layer, multi-targeted `net10.0` +
   `net10.0-windows10.0.19041.0`) + `WindowStream.Cli` (one binary, three verbs: `serve` coordinator, `worker`, `list`).
 - **Viewer:** single Gradle Android module, two flavors (`gxr`, `portable`). Shared code for discovery, control protocol, UDP transport,
-  MediaCodec decode. Flavor-specific LAUNCHER activity.
+  MediaCodec decode, and the unified `MainActivity` (`UnifiedStreamingActivity` aliases it for the `portable` launcher).
 - **Tests:** 100% line + branch coverage gate enforced on `WindowStream.Core` via Coverlet and on the viewer via Kover (lifecycle entry
   points + synthetic kotlinx continuation branches excluded with documented rationale). Integration tests cover NVENC init + coordinator/worker
   loopback on Windows; a Gradle Managed Device test exercises the full viewer pipeline on a Pixel 6 API 36 emulator.
@@ -114,7 +115,7 @@ button (+) in the tab bar to select and open PC windows.
 
 ## Stack
 
-- **Server:** .NET 8, Windows.Graphics.Capture, FFmpeg 7 via FFmpeg.AutoGen, Makaretu.Dns.
+- **Server:** .NET 10, Windows.Graphics.Capture, FFmpeg 7 via FFmpeg.AutoGen, Makaretu.Dns.
 - **Viewer:** Kotlin 2.0, Jetpack Compose + Jetpack XR (`gxr` flavor), MediaCodec, kotlinx-coroutines, kotlinx-serialization, Android
   NSD.
 - **Tests:** xUnit + Coverlet, JUnit Jupiter + Kover (JaCoCo engine), Gradle Managed Devices.

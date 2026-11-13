@@ -568,3 +568,52 @@ installed at job time) and gates the report with `ci/inspect-gate.ps1`. The gate
 rule above its allowance in `$Baseline`; the baseline is a worklist of known residuals, so lower it in the same commit that fixes one. It is
 PowerShell because the Windows runner has no python. `jb` is only reliable here on Windows (the MAUI server cannot load elsewhere); a Linux run
 over `WindowStream.Core`, `WindowStream.Cli` and `WindowStream.Core.Tests` reproduces most findings.
+
+## Cleaning the working tree
+
+`git clean -ffxd` must always be safe to run: it is the check that a checkout still matches a fresh clone, so nothing unrecoverable may live in the
+working tree. Every file is either tracked and pushed, or reproducible by re-running a tool. There is no exclude list, because an exclude list leaves
+the tree unequal to a fresh clone (defeating the reason for cleaning), and Git offers no mechanism to protect an untracked in-tree file from `clean`
+regardless (aliases cannot shadow built-in commands, there is no pre-clean hook, and `-x` overrides `.git/info/exclude`). `.maintenance.json` is
+tracked because nothing regenerates its record of actioned and rejected maintenance findings.
+
+What a clean removes in this repository and how each comes back:
+
+| Removed | Restored by |
+| --- | --- |
+| `bin/` and `obj/` under `src/`, `tests/`, and `tools/frame-delivery-probe/` | `dotnet restore` (`init.ps1` / `init.sh`), then `dotnet build` |
+| `viewer/WindowStreamViewer/.gradle/`, `.kotlin/`, `build/`, `app/build/`, `local.properties` | Gradle build (`./gradlew`) or Android Studio sync |
+| `tests/**/coverage.cobertura.xml`, `tests/**/coverage.json`, `TestResults/` | `dotnet test` |
+| `.claude/AISLOP.md`, `.claude/CLAUDE.md` | `aislop hook install claude --project` (`init.ps1` / `init.sh`) |
+| `.claude/settings.local.json` | Re-granted as needed, or re-applied by `schoen-lab-onboard apply auto-memory` (`init.ps1` / `init.sh`) |
+| `.aislop/history.jsonl`, `.aislop/session.jsonl`, `.claude/*.sarif`, `.claude/logs/`, `.ruff_cache/`, `.vs/`, `.vscode/`, `.idea/` | Re-running `aislop`, `jb inspectcode`, or opening the IDE |
+| `tools/feasibility-recording-*`, `tools/.latency-test-config.json` | Re-running `tools/record-latency-clock.ps1` (`tools\latency-test`) |
+
+### Getting back to work after a clean
+
+From PowerShell (Windows):
+
+```powershell
+git clean -ffxd && .\init.ps1          # restore NuGet packages + agent instruction files
+git clean -ffxd && .\init.ps1 -Build   # also build WindowStream.sln (Release)
+```
+
+From `cmd.exe` (Windows), use `init.bat`, which forwards every argument to `init.ps1` (keep the `.\` prefix: on a machine with
+`NoDefaultCurrentDirectoryInExePath=1`, `cmd.exe` does not search the working directory and a bare `init.bat` fails as "not recognized"):
+
+```bat
+git clean -ffxd && .\init.bat
+git clean -ffxd && .\init.bat -Build
+```
+
+From bash (Linux):
+
+```bash
+git clean -ffxd && ./init.sh           # restore cross-platform .NET slice + agent instruction files
+git clean -ffxd && ./init.sh --build   # also build the cross-platform .NET slice (Release)
+```
+
+If `schoen-lab-onboard` (or the `schoen-lab` fallback) is on `PATH`, the init script invokes `apply auto-memory` to re-apply the project-scope
+settings that a clean removes from `.claude/settings.local.json`. It is safe to skip when neither command is installed.
+
+Prerequisites checked but not installed - Windows: `.NET 10 SDK` (`dotnet`), `aislop`. Linux: `.NET 10 SDK` (`dotnet`), `aislop`.
