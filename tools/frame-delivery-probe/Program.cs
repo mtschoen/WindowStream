@@ -163,12 +163,12 @@ static class Program
         {
             // expected when the capture window elapses
         }
-        #pragma warning disable CA1031 // probe boundary: log exceptions as data, do not crash
+#pragma warning disable CA1031 // probe boundary: log exceptions as data, do not crash
         catch (Exception exception)
         {
             note = "EXC:" + exception.GetType().Name + ":" + exception.Message.Replace('\n', ' ').Replace('\t', ' ');
         }
-        #pragma warning restore CA1031
+#pragma warning restore CA1031
 
         return (frameCount, firstFrameMilliseconds, note);
     }
