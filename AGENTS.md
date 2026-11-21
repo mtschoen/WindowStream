@@ -54,7 +54,7 @@ symbols are exported.
   debugging a fresh hwaccel setup, reach for the canonical FFmpeg sample (`doc/examples/hw_decode.c` plus the NVENC patterns in `libavcodec/nvenc.c`)
   before assuming the WindowStream wiring is wrong.
 - **NV12 pool BindFlags.** For NVENC encoding, the pool textures must carry `D3D11_BIND_RENDER_TARGET` (and `D3D11_BIND_SHADER_RESOURCE` so the same
-  texture also serves as the video-processor input view). `FFmpegNvencEncoder.OpenCodecAndAssignOptions` sets this explicitly — the default D3D11VA
+  texture also serves as the video-processor input view). `NvencCodecContextBuilder.CreateHardwareFramesContext` sets this explicitly — the default D3D11VA
   `BindFlags` (decoder + shader resource) cause `E_INVALIDARG` on `av_hwframe_ctx_init` because NVENC rejects decode-only bind flags.
 - **The wire packet header is 28 bytes, and both fragment counters are 16-bit.** Layout, all big-endian: `[0,4)` magic `WSTR`, `[4,8)` streamId,
   `[8,12)` sequence, `[12,20)` presentation timestamp in microseconds, `[20]` flags, `[21]` reserved zero, `[22,24)` fragmentIndex, `[24,26)`

@@ -70,7 +70,7 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         // prove this; per feedback_inspections_refactor_over_suppress (sanctioned Task.Run case).
         // ReSharper disable AccessToDisposedClosure
         // The control server disposes the acceptor too; the adapter's dispose is idempotent, and
-        // this declaration keeps the acceptor released if the control server's constructor throws.
+        // this outer declaration still releases it if the control server's teardown throws before reaching it.
         await using var tcpAcceptor = new TcpConnectionAcceptorAdapter(TimeProvider.System);
         await using var controlServer = new CoordinatorControlServer(
             options: CreateCoordinatorOptions(),
