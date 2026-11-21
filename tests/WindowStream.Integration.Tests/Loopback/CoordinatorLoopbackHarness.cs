@@ -136,31 +136,33 @@ sealed class CoordinatorLoopbackHarness : IAsyncDisposable
             options: coordinatorOptions,
             tcpAcceptor: tcpAcceptor,
             supervisor: supervisor,
-            getCurrentWindows: () => windowIdToDescriptor.Values.ToArray(),
-            resolveWindowIdToHwnd: windowId =>
+            windowCallbacks: new CoordinatorWindowCallbacks(
+                GetCurrentWindows: () => windowIdToDescriptor.Values.ToArray(),
+                ResolveWindowIdToHwnd: windowId =>
                 windowIdToHwnd.TryGetValue(windowId, out var handle) ? handle : null,
-            resolveWindowIdToEncoderOptions: windowId =>
+                ResolveWindowIdToEncoderOptions: windowId =>
                 windowIdToEncoderOptions.TryGetValue(windowId, out var options) ? options : null,
-            getUdpPort: () => udpSender.LocalPort,
-            sendWorkerCommand: async (streamId, tag) =>
-            {
-                var pipe = supervisor.GetPipe(streamId);
-                if (pipe is not null)
+                GetUdpPort: () => udpSender.LocalPort),
+            viewerActions: new CoordinatorViewerActions(
+                SendWorkerCommand: async (streamId, tag) =>
                 {
-                    await WorkerChunkPipe.WriteCommandAsync(
-                        pipe, new WorkerCommandFrame(tag), lifecycle.Token).ConfigureAwait(false);
-                }
-            },
-            focusRelay: focusRelay,
-            injectKeyForStream: (_, _) =>
-            {
-                // Tests don't exercise key injection by default; FocusRelay uses a
-                // no-op API and Win32 input is out of scope here.
-            },
-            injectMouseForStream: (_, _) =>
-            {
-                // Tests don't exercise mouse injection by default.
-            },
+                    var pipe = supervisor.GetPipe(streamId);
+                    if (pipe is not null)
+                    {
+                        await WorkerChunkPipe.WriteCommandAsync(
+                            pipe, new WorkerCommandFrame(tag), lifecycle.Token).ConfigureAwait(false);
+                    }
+                },
+                FocusRelay: focusRelay,
+                InjectKeyForStream: (_, _) =>
+                {
+                    // Tests don't exercise key injection by default; FocusRelay uses a
+                    // no-op API and Win32 input is out of scope here.
+                },
+                InjectMouseForStream: (_, _) =>
+                {
+                    // Tests don't exercise mouse injection by default.
+                }),
             timeProvider: TimeProvider.System);
 
         // Hook supervisor stream lifecycle for routing.

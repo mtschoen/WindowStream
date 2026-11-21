@@ -74,11 +74,11 @@ sealed class WgcFrameConverter
                         $"[FRAMECOUNT] stage=convert ptsUs={timestampMicroseconds} wallMs={wallClockMilliseconds}");
                 }
 
-                return CapturedFrame.FromTexture(
+                return CapturedFrame.FromTexture(new FrameLayout(
                     widthPixels: width,
                     heightPixels: height,
                     rowStrideBytes: width,
-                    pixelFormat: PixelFormat.Nv12,
+                    pixelFormat: PixelFormat.Nv12),
                     presentationTimestampMicroseconds: timestampMicroseconds,
                     nativeTexturePointer: destinationNv12Pointer,
                     textureArrayIndex: arrayIndex);

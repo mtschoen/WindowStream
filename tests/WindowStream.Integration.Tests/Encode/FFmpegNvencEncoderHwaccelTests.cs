@@ -49,11 +49,11 @@ public sealed class FFmpegNvencEncoderHwaccelTests
         }
         try
         {
-            var textureFrame = CapturedFrame.FromTexture(
+            var textureFrame = CapturedFrame.FromTexture(new FrameLayout(
                 widthPixels: widthPixels,
                 heightPixels: heightPixels,
                 rowStrideBytes: widthPixels,
-                pixelFormat: PixelFormat.Nv12,
+                pixelFormat: PixelFormat.Nv12),
                 presentationTimestampMicroseconds: 0,
                 nativeTexturePointer: poolTexturePointer,
                 textureArrayIndex: poolSubresourceIndex);
@@ -78,11 +78,11 @@ public sealed class FFmpegNvencEncoderHwaccelTests
                             0u,
                             null);
                     }
-                    textureFrame = CapturedFrame.FromTexture(
+                    textureFrame = CapturedFrame.FromTexture(new FrameLayout(
                         widthPixels: widthPixels,
                         heightPixels: heightPixels,
                         rowStrideBytes: widthPixels,
-                        pixelFormat: PixelFormat.Nv12,
+                        pixelFormat: PixelFormat.Nv12),
                         presentationTimestampMicroseconds: frameIndex * 33_333,
                         nativeTexturePointer: poolTexturePointer,
                         textureArrayIndex: poolSubresourceIndex);

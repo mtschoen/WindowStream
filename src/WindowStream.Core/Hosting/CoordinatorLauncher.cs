@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Threading.Channels;
-using WindowStream.Core.Capture;
 using WindowStream.Core.Capture.Windows;
 using WindowStream.Core.Discovery;
 using WindowStream.Core.Encode;
@@ -45,11 +44,8 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         ConcurrentDictionary<ulong, WindowDescriptor> windowIdToDescriptor = new();
         ConcurrentDictionary<int, ulong> streamIdToWindowId = new();
 
-        var executablePath = Process.GetCurrentProcess().MainModule?.FileName
-                             ?? throw new InvalidOperationException("could not determine current executable path");
-        var workerLauncher = new WorkerProcessLauncher(executablePath);
         await using var supervisor = new WorkerSupervisor(
-            workerLauncher, maximumConcurrentStreams: 8);
+            CreateWorkerLauncher(), maximumConcurrentStreams: 8);
 
         var routerOutput = Channel.CreateUnbounded<TaggedChunk>();
         var shedderOutput = Channel.CreateBounded<TaggedChunk>(
@@ -59,16 +55,8 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         await using var udpSender = new UdpVideoSenderAdapter();
         await udpSender.BindAsync(new IPEndPoint(IPAddress.Any, 0), cancellationToken)
             .ConfigureAwait(false);
-        var tcpAcceptor = new TcpConnectionAcceptorAdapter(TimeProvider.System);
 
-        var foregroundApi = new ForegroundWindowApi();
-        var focusRelay = new FocusRelay(foregroundApi);
-
-        var coordinatorOptions = new CoordinatorOptions(
-            HeartbeatIntervalMilliseconds: 2000,
-            HeartbeatTimeoutMilliseconds: 10000,
-            ServerVersion: 2,
-            MaximumConcurrentStreams: 8);
+        var focusRelay = new FocusRelay(new ForegroundWindowApi());
 
         Func<ulong, long?> resolveHwnd = windowId =>
             windowIdToHwnd.TryGetValue(windowId, out var handle) ? handle : null;
@@ -81,15 +69,126 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         // and are disposed only after the loops drain at scope exit. The analyzer cannot
         // prove this; per feedback_inspections_refactor_over_suppress (sanctioned Task.Run case).
         // ReSharper disable AccessToDisposedClosure
+        // The control server disposes the acceptor too; the adapter's dispose is idempotent, and
+        // this declaration keeps the acceptor released if the control server's constructor throws.
+        await using var tcpAcceptor = new TcpConnectionAcceptorAdapter(TimeProvider.System);
         await using var controlServer = new CoordinatorControlServer(
-            options: coordinatorOptions,
+            options: CreateCoordinatorOptions(),
             tcpAcceptor: tcpAcceptor,
             supervisor: supervisor,
-            getCurrentWindows: () => windowIdToDescriptor.Values.ToArray(),
-            resolveWindowIdToHwnd: resolveHwnd,
-            resolveWindowIdToEncoderOptions: resolveEncoderOptions,
-            getUdpPort: () => udpSender.LocalPort,
-            sendWorkerCommand: async (streamId, tag) =>
+            windowCallbacks: new CoordinatorWindowCallbacks(
+                GetCurrentWindows: () => windowIdToDescriptor.Values.ToArray(),
+                ResolveWindowIdToHwnd: resolveHwnd,
+                ResolveWindowIdToEncoderOptions: resolveEncoderOptions,
+                GetUdpPort: () => udpSender.LocalPort),
+            viewerActions: CreateViewerActions(
+                supervisor, focusRelay, streamIdToWindowId, resolveHwnd, cancellationToken),
+            timeProvider: TimeProvider.System);
+
+        var router = CreateStreamRouter(routerOutput, controlServer);
+
+        AttachSupervisorHandlers(supervisor, router, streamIdToWindowId, cancellationToken);
+        AttachViewerHandlers(controlServer);
+
+        // Spin up loops: load shedder, fragmenter+UDP sender, window enumerator, watchdog ticker.
+        var (shedderLoop, fragmenterLoop) = StartSendLoops(
+            shedder, shedderOutput, udpSender, controlServer, cancellationToken);
+
+        var enumerationLoop = Task.Run(
+            () => CoordinatorWindowEnumerationLoop.RunAsync(
+                captureSource, registry, controlServer,
+                new WindowCatalogue(windowIdToHwnd, windowIdToDescriptor),
+                _diagnostics, cancellationToken),
+            cancellationToken);
+        var watchdogLoop = Task.Run(() => RunWatchdogLoopAsync(router, cancellationToken), cancellationToken);
+        // ReSharper restore AccessToDisposedClosure
+
+        // mDNS advertise — instance name = MachineName, version=2 per spec.
+        var advertisementOptions = CreateAdvertisementOptions();
+#pragma warning disable CA2000 // ownership of MakaretuMulticastServiceHost transfers to ServerAdvertiser which is await-using
+        await using var advertiser = new ServerAdvertiser(new MakaretuMulticastServiceHost());
+#pragma warning restore CA2000
+
+        var controlServerTask = controlServer.RunAsync(_tcpPort, cancellationToken);
+        // The acceptor is bound after RunAsync triggers StartListening — wait one
+        // turn for that to settle, then read the assigned port.
+        // (RunAsync calls tcpAcceptor.StartListening synchronously before its
+        // async accept loop, so TcpPort is valid immediately.)
+        await advertiser.StartAsync(advertisementOptions, controlServer.TcpPort, cancellationToken)
+            .ConfigureAwait(false);
+
+        _diagnostics.Report(new PipelineEvent.Listening(controlServer.TcpPort, udpSender.LocalPort));
+
+        await AwaitShutdownAsync(
+            controlServerTask, shedderLoop, fragmenterLoop, enumerationLoop, watchdogLoop)
+            .ConfigureAwait(false);
+    }
+
+    static WorkerProcessLauncher CreateWorkerLauncher()
+    {
+        var executablePath = Process.GetCurrentProcess().MainModule?.FileName
+                             ?? throw new InvalidOperationException("could not determine current executable path");
+        return new WorkerProcessLauncher(executablePath);
+    }
+
+    static CoordinatorOptions CreateCoordinatorOptions() => new CoordinatorOptions(
+        HeartbeatIntervalMilliseconds: 2000,
+        HeartbeatTimeoutMilliseconds: 10000,
+        ServerVersion: 2,
+        MaximumConcurrentStreams: 8);
+
+    static AdvertisementOptions CreateAdvertisementOptions() => new AdvertisementOptions(
+        Hostname: Environment.MachineName,
+        ProtocolMajorVersion: 2,
+        ProtocolRevision: 0);
+
+    // Spin up the load shedder and the fragmenter+UDP sender loops.
+    (Task ShedderLoop, Task FragmenterLoop) StartSendLoops(
+        LoadShedder shedder,
+        Channel<TaggedChunk> shedderOutput,
+        UdpVideoSenderAdapter udpSender,
+        CoordinatorControlServer controlServer,
+        CancellationToken cancellationToken)
+    {
+        var fragmenterSendLoop = new FragmenterSendLoop(
+            shedderOutput.Reader, udpSender, () => controlServer.ActiveViewerEndpoint, _diagnostics);
+        var shedderLoop = Task.Run(() => shedder.RunAsync(cancellationToken), cancellationToken);
+        var fragmenterLoop = Task.Run(
+            () => fragmenterSendLoop.RunAsync(cancellationToken),
+            cancellationToken);
+
+        // Both loops carry every stream's bytes; an early exit is silent otherwise.
+        // CA2025: the observer only reads the completed loop's status, it does not touch the
+        // disposables the loop closed over, and both loops are drained before scope exit.
+#pragma warning disable CA2025
+        _ = SendLoopObserver.Observe(shedderLoop, "shedder", _diagnostics, cancellationToken);
+        _ = SendLoopObserver.Observe(fragmenterLoop, "fragmenter", _diagnostics, cancellationToken);
+#pragma warning restore CA2025
+        return (shedderLoop, fragmenterLoop);
+    }
+
+    // Wait for the control server to stop, then drain the background loops so cancellation
+    // propagates cleanly.
+    static async Task AwaitShutdownAsync(Task controlServerTask, params Task[] backgroundLoops)
+    {
+        await DrainAsync(controlServerTask).ConfigureAwait(false);
+        foreach (var loop in backgroundLoops)
+        {
+            await DrainAsync(loop).ConfigureAwait(false);
+        }
+    }
+
+    static CoordinatorViewerActions CreateViewerActions(
+        WorkerSupervisor supervisor,
+        FocusRelay focusRelay,
+        ConcurrentDictionary<int, ulong> streamIdToWindowId,
+        Func<ulong, long?> resolveHwnd,
+        CancellationToken cancellationToken)
+    {
+        // supervisor is an await-using disposable in LaunchAsync that outlives these delegates.
+        // ReSharper disable AccessToDisposedClosure
+        return new CoordinatorViewerActions(
+            SendWorkerCommand: async (streamId, tag) =>
             {
                 var pipe = supervisor.GetPipe(streamId);
                 if (pipe is not null)
@@ -98,37 +197,44 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
                         pipe, new WorkerCommandFrame(tag), cancellationToken).ConfigureAwait(false);
                 }
             },
-            focusRelay: focusRelay,
-            injectKeyForStream: (streamId, message) =>
+            FocusRelay: focusRelay,
+            InjectKeyForStream: (streamId, message) =>
             {
-                if (streamIdToWindowId.TryGetValue(streamId, out var windowId))
-                {
-                    var hwnd = resolveHwnd(windowId);
-                    if (hwnd is not null)
-                    {
-                        focusRelay.BringToForeground(hwnd.Value);
-                    }
-                }
+                BringStreamWindowToForeground(streamId, streamIdToWindowId, resolveHwnd, focusRelay);
                 Win32InputInjector.InjectKey(message.KeyCode, message.IsUnicode, message.IsDown);
             },
-            injectMouseForStream: (streamId, message) =>
+            InjectMouseForStream: (streamId, message) =>
             {
-                if (streamIdToWindowId.TryGetValue(streamId, out var windowId))
-                {
-                    var hwnd = resolveHwnd(windowId);
-                    if (hwnd is not null)
-                    {
-                        focusRelay.BringToForeground(hwnd.Value);
-                    }
-                }
+                BringStreamWindowToForeground(streamId, streamIdToWindowId, resolveHwnd, focusRelay);
                 // Convert normalized [0,1] coordinates to Win32 absolute [0, 65535].
                 var absoluteX = (int)(message.NormalizedX * 65535);
                 var absoluteY = (int)(message.NormalizedY * 65535);
                 Win32InputInjector.InjectMouse(absoluteX, absoluteY, message.EventType, message.ButtonFlags, message.ScrollDelta);
-            },
-            timeProvider: TimeProvider.System);
+            });
+        // ReSharper restore AccessToDisposedClosure
+    }
 
-        var router = new StreamRouter(
+    static void BringStreamWindowToForeground(
+        int streamId,
+        ConcurrentDictionary<int, ulong> streamIdToWindowId,
+        Func<ulong, long?> resolveHwnd,
+        FocusRelay focusRelay)
+    {
+        if (streamIdToWindowId.TryGetValue(streamId, out var windowId))
+        {
+            var hwnd = resolveHwnd(windowId);
+            if (hwnd is not null)
+            {
+                focusRelay.BringToForeground(hwnd.Value);
+            }
+        }
+    }
+
+    StreamRouter CreateStreamRouter(
+        Channel<TaggedChunk> routerOutput,
+        CoordinatorControlServer controlServer)
+    {
+        return new StreamRouter(
             routerOutput,
             onStatus: (streamId, status) =>
             {
@@ -161,8 +267,15 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
                 controlServer.NotifyStreamResumed(streamId);
             },
             timeProvider: TimeProvider.System);
+    }
 
-        // Hook supervisor stream lifecycle for routing and diagnostics.
+    // Hook supervisor stream lifecycle for routing and diagnostics.
+    void AttachSupervisorHandlers(
+        WorkerSupervisor supervisor,
+        StreamRouter router,
+        ConcurrentDictionary<int, ulong> streamIdToWindowId,
+        CancellationToken cancellationToken)
+    {
         supervisor.StreamStarted += (sender, arguments) =>
         {
             streamIdToWindowId[arguments.StreamId] = arguments.WindowId;
@@ -174,8 +287,11 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
             streamIdToWindowId.TryRemove(arguments.StreamId, out var _);
             _diagnostics.Report(new PipelineEvent.StreamStopped(arguments.StreamId, arguments.Reason.ToString()));
         };
+    }
 
-        // Subscribe to viewer connect/disconnect events from the control server.
+    // Subscribe to viewer connect/disconnect events from the control server.
+    void AttachViewerHandlers(CoordinatorControlServer controlServer)
+    {
         controlServer.ViewerConnected += (_, arguments) =>
         {
             _diagnostics.Report(new PipelineEvent.ViewerAccepted(arguments.Endpoint));
@@ -184,101 +300,29 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
         {
             _diagnostics.Report(new PipelineEvent.ViewerDisconnected(arguments.Endpoint, arguments.Reason));
         };
+    }
 
-        // Spin up loops: load shedder, fragmenter+UDP sender, window enumerator, watchdog ticker.
-        var fragmenterSendLoop = new FragmenterSendLoop(
-            shedderOutput.Reader, udpSender, () => controlServer.ActiveViewerEndpoint, _diagnostics);
-        var shedderLoop = Task.Run(() => shedder.RunAsync(cancellationToken), cancellationToken);
-        var fragmenterLoop = Task.Run(
-            () => fragmenterSendLoop.RunAsync(cancellationToken),
-            cancellationToken);
-
-        // Both loops carry every stream's bytes; an early exit is silent otherwise.
-        // CA2025: the observer only reads the completed loop's status, it does not touch the
-        // disposables the loop closed over, and both loops are drained before scope exit.
-#pragma warning disable CA2025
-        _ = SendLoopObserver.Observe(shedderLoop, "shedder", _diagnostics, cancellationToken);
-        _ = SendLoopObserver.Observe(fragmenterLoop, "fragmenter", _diagnostics, cancellationToken);
-#pragma warning restore CA2025
-
-        var enumerationLoop = Task.Run(
-            () => RunEnumerationLoopAsync(
-                captureSource, registry, controlServer, windowIdToHwnd, windowIdToDescriptor,
-                _diagnostics, cancellationToken),
-            cancellationToken);
-        var watchdogLoop = Task.Run(async () =>
+    static async Task RunWatchdogLoopAsync(StreamRouter router, CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-            try
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    router.EvaluateWatchdogs();
-                }
+                router.EvaluateWatchdogs();
             }
-            catch (OperationCanceledException)
-            {
-                // Normal shutdown - cancellation is the expected exit path for this loop.
-            }
-        }, cancellationToken);
-        // ReSharper restore AccessToDisposedClosure
-
-        // mDNS advertise — instance name = MachineName, version=2 per spec.
-        var advertisementOptions = new AdvertisementOptions(
-            Hostname: Environment.MachineName,
-            ProtocolMajorVersion: 2,
-            ProtocolRevision: 0);
-#pragma warning disable CA2000 // ownership of MakaretuMulticastServiceHost transfers to ServerAdvertiser which is await-using
-        await using var advertiser = new ServerAdvertiser(new MakaretuMulticastServiceHost());
-#pragma warning restore CA2000
-
-        var controlServerTask = controlServer.RunAsync(_tcpPort, cancellationToken);
-        // The acceptor is bound after RunAsync triggers StartListening — wait one
-        // turn for that to settle, then read the assigned port.
-        // (RunAsync calls tcpAcceptor.StartListening synchronously before its
-        // async accept loop, so TcpPort is valid immediately.)
-        await advertiser.StartAsync(advertisementOptions, controlServer.TcpPort, cancellationToken)
-            .ConfigureAwait(false);
-
-        _diagnostics.Report(new PipelineEvent.Listening(controlServer.TcpPort, udpSender.LocalPort));
-
-        try
-        {
-            await controlServerTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // Normal shutdown.
+            // Normal shutdown - cancellation is the expected exit path for this loop.
         }
+    }
 
-        // Drain background loops so cancellation propagates cleanly.
+    static async Task DrainAsync(Task loop)
+    {
         try
         {
-            await shedderLoop.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
-        try
-        {
-            await fragmenterLoop.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
-        try
-        {
-            await enumerationLoop.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
-        try
-        {
-            await watchdogLoop.ConfigureAwait(false);
+            await loop.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -321,94 +365,6 @@ public sealed class CoordinatorLauncher : ISessionHostLauncher
             bitrateBitsPerSecond: bitrateBitsPerSecond,
             groupOfPicturesLength: environmentSettings.GroupOfPicturesLength,
             safetyKeyframeIntervalSeconds: 1);
-    }
-
-    static async Task RunEnumerationLoopAsync(
-        WgcCaptureSource captureSource,
-        WindowIdentityRegistry registry,
-        CoordinatorControlServer controlServer,
-        ConcurrentDictionary<ulong, long> windowIdToHwnd,
-        ConcurrentDictionary<ulong, WindowDescriptor> windowIdToDescriptor,
-        Diagnostics diagnostics,
-        CancellationToken cancellationToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
-            {
-                List<WindowInformation> snapshot;
-                try
-                {
-                    snapshot = captureSource.ListWindows().ToList();
-                }
-#pragma warning disable CA1031 // intentional catch-all in enumeration loop; exception is reported and loop continues
-                catch (Exception enumerationException)
-                {
-                    diagnostics.Report(new PipelineEvent.EnumerationFailed(enumerationException));
-                    continue;
-                }
-#pragma warning restore CA1031
-
-                foreach (var enumerationEvent in registry.Diff(snapshot))
-                {
-                    switch (enumerationEvent)
-                    {
-                        case WindowAppeared appeared:
-                            windowIdToHwnd[appeared.WindowId] = appeared.Information.Handle.Value;
-                            var descriptor = new WindowDescriptor(
-                                WindowId: appeared.WindowId,
-                                Hwnd: appeared.Information.Handle.Value,
-                                ProcessId: 0,
-                                ProcessName: appeared.Information.ProcessName,
-                                Title: appeared.Information.Title,
-                                PhysicalWidth: appeared.Information.WidthPixels,
-                                PhysicalHeight: appeared.Information.HeightPixels);
-                            windowIdToDescriptor[appeared.WindowId] = descriptor;
-                            controlServer.NotifyWindowAppeared(descriptor);
-                            diagnostics.Report(new PipelineEvent.WindowAppeared(
-                                appeared.WindowId,
-                                appeared.Information.Title,
-                                appeared.Information.ProcessName,
-                                appeared.Information.WidthPixels,
-                                appeared.Information.HeightPixels));
-                            break;
-                        case WindowDisappeared gone:
-                            windowIdToHwnd.TryRemove(gone.WindowId, out var _);
-                            windowIdToDescriptor.TryRemove(gone.WindowId, out var _);
-                            controlServer.NotifyWindowDisappeared(gone.WindowId);
-                            diagnostics.Report(new PipelineEvent.WindowDisappeared(gone.WindowId));
-                            break;
-                        case WindowChanged changed:
-                            if (windowIdToDescriptor.TryGetValue(changed.WindowId, out var existing))
-                            {
-                                var updated = existing with
-                                {
-                                    Title = changed.NewTitle ?? existing.Title,
-                                    PhysicalWidth = changed.NewWidthPixels ?? existing.PhysicalWidth,
-                                    PhysicalHeight = changed.NewHeightPixels ?? existing.PhysicalHeight
-                                };
-                                windowIdToDescriptor[changed.WindowId] = updated;
-                            }
-                            controlServer.NotifyWindowChanged(
-                                changed.WindowId,
-                                changed.NewTitle,
-                                changed.NewWidthPixels,
-                                changed.NewHeightPixels);
-                            diagnostics.Report(new PipelineEvent.WindowChanged(
-                                changed.WindowId,
-                                changed.NewTitle,
-                                changed.NewWidthPixels,
-                                changed.NewHeightPixels));
-                            break;
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
     }
 }
 #endif

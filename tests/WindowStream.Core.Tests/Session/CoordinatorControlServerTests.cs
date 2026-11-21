@@ -746,29 +746,33 @@ public sealed class CoordinatorControlServerTests
         Action<int, MouseEventMessage> injectMouse = (_, _) => { };
 
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            null!, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            null!, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, null!, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, null!, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, null!, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, null!, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, null!, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, null!, new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, null!, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), null!, TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, null!, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), null!));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, null!, sendWorkerCommand, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(null!, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, null!, focusRelay, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, null!, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, null!, injectKey, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, null!, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, null!, injectMouse, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, null!), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, null!, TimeProvider.System));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(null!, focusRelay, injectKey, injectMouse), TimeProvider.System));
         Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
-            options, tcpAcceptor, supervisor, windows, hwnd, encoder, udpPort, sendWorkerCommand, focusRelay, injectKey, injectMouse, null!));
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, null!, injectKey, injectMouse), TimeProvider.System));
+        Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, null!, injectMouse), TimeProvider.System));
+        Assert.Throws<ArgumentNullException>(() => new CoordinatorControlServer(
+            options, tcpAcceptor, supervisor, new CoordinatorWindowCallbacks(windows, hwnd, encoder, udpPort), new CoordinatorViewerActions(sendWorkerCommand, focusRelay, injectKey, null!), TimeProvider.System));
 
         await tcpAcceptor.DisposeAsync();
         await supervisor.DisposeAsync();
@@ -789,14 +793,16 @@ public sealed class CoordinatorControlServerTests
             options,
             tcpAcceptor,
             supervisor,
-            () => Array.Empty<WindowDescriptor>(),
-            _ => null,
-            _ => null,
-            () => 0,
-            (_, _) => Task.CompletedTask,
-            focusRelay,
-            (_, _) => { },
-            (_, _) => { },
+            new CoordinatorWindowCallbacks(
+                () => Array.Empty<WindowDescriptor>(),
+                _ => null,
+                _ => null,
+                () => 0),
+            new CoordinatorViewerActions(
+                (_, _) => Task.CompletedTask,
+                focusRelay,
+                (_, _) => { },
+                (_, _) => { }),
             TimeProvider.System);
 
         Assert.Equal(7777, server.TcpPort);

@@ -21,7 +21,12 @@ public sealed class ServerStateReducer
 
     public void Apply(PipelineEvent pipelineEvent)
     {
-        State = pipelineEvent switch
+        State = ReduceSessionEvent(pipelineEvent);
+    }
+
+    ServerState ReduceSessionEvent(PipelineEvent pipelineEvent)
+    {
+        return pipelineEvent switch
         {
             PipelineEvent.Listening listening => State with
             {
@@ -46,6 +51,14 @@ public sealed class ServerStateReducer
 
             PipelineEvent.WindowDisappeared => State with { WindowCount = Math.Max(0, State.WindowCount - 1) },
 
+            _ => ReduceStreamEvent(pipelineEvent),
+        };
+    }
+
+    ServerState ReduceStreamEvent(PipelineEvent pipelineEvent)
+    {
+        return pipelineEvent switch
+        {
             // StreamId is non-null by construction for every stream-scoped PipelineEvent subtype
             // below (see PipelineEvent.cs); the `{} streamId` not-null pattern makes that invariant
             // explicit instead of asserting it with `!`, and falls back to a no-op if it's ever violated.

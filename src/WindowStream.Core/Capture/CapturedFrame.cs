@@ -62,20 +62,8 @@ public sealed class CapturedFrame
         int rowStrideBytes,
         PixelFormat pixelFormat,
         long presentationTimestampMicroseconds,
-        nint nativeTexturePointer,
-        int textureArrayIndex)
+        TextureReference texture)
     {
-        ValidateCommon(widthPixels, heightPixels, rowStrideBytes, pixelFormat, presentationTimestampMicroseconds);
-
-        if (nativeTexturePointer == 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(nativeTexturePointer), "Texture pointer must be non-zero.");
-        }
-        if (textureArrayIndex < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(textureArrayIndex), "Texture array index must be non-negative.");
-        }
-
         WidthPixels = widthPixels;
         HeightPixels = heightPixels;
         RowStrideBytes = rowStrideBytes;
@@ -83,8 +71,8 @@ public sealed class CapturedFrame
         PresentationTimestampMicroseconds = presentationTimestampMicroseconds;
         Representation = FrameRepresentation.Texture;
         PixelBuffer = ReadOnlyMemory<byte>.Empty;
-        NativeTexturePointer = nativeTexturePointer;
-        TextureArrayIndex = textureArrayIndex;
+        NativeTexturePointer = texture.NativePointer;
+        TextureArrayIndex = texture.ArrayIndex;
     }
 
     /// <summary>
@@ -115,21 +103,35 @@ public sealed class CapturedFrame
     /// subresource index within the texture array (0 for non-array textures).
     /// </summary>
     public static CapturedFrame FromTexture(
-        int widthPixels,
-        int heightPixels,
-        int rowStrideBytes,
-        PixelFormat pixelFormat,
+        FrameLayout layout,
         long presentationTimestampMicroseconds,
         nint nativeTexturePointer,
-        int textureArrayIndex) =>
-        new CapturedFrame(
+        int textureArrayIndex)
+    {
+        var widthPixels = layout.WidthPixels;
+        var heightPixels = layout.HeightPixels;
+        var rowStrideBytes = layout.RowStrideBytes;
+        var pixelFormat = layout.PixelFormat;
+        ValidateCommon(widthPixels, heightPixels, rowStrideBytes, pixelFormat, presentationTimestampMicroseconds);
+        if (nativeTexturePointer == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nativeTexturePointer), "Texture pointer must be non-zero.");
+        }
+        if (textureArrayIndex < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(textureArrayIndex), "Texture array index must be non-negative.");
+        }
+
+        return new CapturedFrame(
             widthPixels,
             heightPixels,
             rowStrideBytes,
             pixelFormat,
             presentationTimestampMicroseconds,
-            nativeTexturePointer,
-            textureArrayIndex);
+            new TextureReference(nativeTexturePointer, textureArrayIndex));
+    }
+
+    readonly record struct TextureReference(nint NativePointer, int ArrayIndex);
 
     static void ValidateCommon(
         int widthPixels,

@@ -49,14 +49,15 @@ public sealed class WgcCapture : IWindowCapture
     D3D11VideoProcessorColorConverter? _colorConverter;
 
     public WgcCapture(
-        WindowHandle handle,
+        WgcCaptureTarget target,
         CaptureOptions options,
-        GraphicsCaptureItem item,
         Direct3D11DeviceManager deviceManager,
         bool ownsDeviceManager,
         IFrameTexturePool? sharedFrameTexturePool,
         CancellationToken cancellationToken)
     {
+        var handle = target.Handle;
+        var item = target.Item;
         Handle = handle;
         Options = options;
         _item = item;

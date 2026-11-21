@@ -73,7 +73,7 @@ public sealed class WgcCaptureSource : IWindowCaptureSource
         var ownsDeviceManager = sharedDeviceManager is null;
         try
         {
-            return new WgcCapture(handle, options, item, deviceManager, ownsDeviceManager, sharedFrameTexturePool, cancellationToken);
+            return new WgcCapture(new WgcCaptureTarget(handle, item), options, deviceManager, ownsDeviceManager, sharedFrameTexturePool, cancellationToken);
         }
         catch
         {

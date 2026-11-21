@@ -102,14 +102,16 @@ sealed class CoordinatorControlServerTestHarness : IAsyncDisposable
             options,
             tcpAcceptor,
             supervisor,
-            getCurrentWindows,
-            resolveWindowIdToHwnd,
-            resolveWindowIdToEncoderOptions,
-            getUdpPort,
-            sendWorkerCommand,
-            focusRelay,
-            injectKeyForStream,
-            injectMouseForStream,
+            new CoordinatorWindowCallbacks(
+                getCurrentWindows,
+                resolveWindowIdToHwnd,
+                resolveWindowIdToEncoderOptions,
+                getUdpPort),
+            new CoordinatorViewerActions(
+                sendWorkerCommand,
+                focusRelay,
+                injectKeyForStream,
+                injectMouseForStream),
             TimeProvider.System);
 
         var runTask = Task.Run(() => server.RunAsync(0, CancellationToken.None));

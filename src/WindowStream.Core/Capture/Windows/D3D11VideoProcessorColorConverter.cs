@@ -79,104 +79,83 @@ public sealed unsafe class D3D11VideoProcessorColorConverter : IDisposable
                 "Height must be at least 1.");
         }
 
-        // QueryInterface ID3D11Device → ID3D11VideoDevice
-        {
-            var device = (ID3D11Device*)deviceManager.NativeDevicePointer;
-            ID3D11VideoDevice* acquiredVideoDevice = null;
-            var iid = IidId3D11VideoDevice;
-            var result = device->QueryInterface(ref iid, (void**)&acquiredVideoDevice);
-            if (result < 0)
-            {
-                throw new WindowCaptureException(
-                    "QueryInterface(ID3D11VideoDevice) failed. HRESULT: 0x"
-                    + result.ToString("X8", CultureInfo.InvariantCulture));
-            }
-            _videoDevice = acquiredVideoDevice;
-        }
-
-        // QueryInterface ID3D11DeviceContext → ID3D11VideoContext
         try
         {
-            var context = (ID3D11DeviceContext*)deviceManager.NativeContextPointer;
-            ID3D11VideoContext* acquiredVideoContext = null;
-            var iid = IidId3D11VideoContext;
-            var result = context->QueryInterface(ref iid, (void**)&acquiredVideoContext);
-            if (result < 0)
-            {
-                throw new WindowCaptureException(
-                    "QueryInterface(ID3D11VideoContext) failed. HRESULT: 0x"
-                    + result.ToString("X8", CultureInfo.InvariantCulture));
-            }
-            _videoContext = acquiredVideoContext;
+            AcquireVideoDevice(deviceManager);
+            AcquireVideoContext(deviceManager);
+            CreateVideoProcessorEnumerator(width, height);
+            CreateVideoProcessor();
         }
         catch
         {
-            _videoDevice->Release();
-            _videoDevice = null;
+            ReleaseNativeObjects();
             throw;
         }
+    }
 
-        // CreateVideoProcessorEnumerator
-        try
-        {
-            var contentDescription = new VideoProcessorContentDesc
-            {
-                InputFrameFormat = VideoFrameFormat.Progressive,
-                InputFrameRate = new Rational { Numerator = 60, Denominator = 1 },
-                InputWidth = (uint)width,
-                InputHeight = (uint)height,
-                OutputFrameRate = new Rational { Numerator = 60, Denominator = 1 },
-                OutputWidth = (uint)width,
-                OutputHeight = (uint)height,
-                Usage = VideoUsage.PlaybackNormal,
-            };
+    // QueryInterface ID3D11Device → ID3D11VideoDevice
+    void AcquireVideoDevice(Direct3D11DeviceManager deviceManager)
+    {
+        var device = (ID3D11Device*)deviceManager.NativeDevicePointer;
+        ID3D11VideoDevice* acquiredVideoDevice = null;
+        var iid = IidId3D11VideoDevice;
+        var result = device->QueryInterface(ref iid, (void**)&acquiredVideoDevice);
+        ThrowIfFailed(result, "QueryInterface(ID3D11VideoDevice)");
+        _videoDevice = acquiredVideoDevice;
+    }
 
-            ID3D11VideoProcessorEnumerator* acquiredEnumerator = null;
-            var result = _videoDevice->CreateVideoProcessorEnumerator(
-                in contentDescription,
-                ref acquiredEnumerator);
-            if (result < 0)
-            {
-                throw new WindowCaptureException(
-                    "CreateVideoProcessorEnumerator failed. HRESULT: 0x"
-                    + result.ToString("X8", CultureInfo.InvariantCulture));
-            }
-            _videoProcessorEnumerator = acquiredEnumerator;
-        }
-        catch
-        {
-            _videoContext->Release();
-            _videoContext = null;
-            _videoDevice->Release();
-            _videoDevice = null;
-            throw;
-        }
+    // QueryInterface ID3D11DeviceContext → ID3D11VideoContext
+    void AcquireVideoContext(Direct3D11DeviceManager deviceManager)
+    {
+        var context = (ID3D11DeviceContext*)deviceManager.NativeContextPointer;
+        ID3D11VideoContext* acquiredVideoContext = null;
+        var iid = IidId3D11VideoContext;
+        var result = context->QueryInterface(ref iid, (void**)&acquiredVideoContext);
+        ThrowIfFailed(result, "QueryInterface(ID3D11VideoContext)");
+        _videoContext = acquiredVideoContext;
+    }
 
-        // CreateVideoProcessor (rate-conversion index 0 = identity / progressive)
-        try
+    void CreateVideoProcessorEnumerator(int width, int height)
+    {
+        var contentDescription = new VideoProcessorContentDesc
         {
-            ID3D11VideoProcessor* acquiredProcessor = null;
-            var result = _videoDevice->CreateVideoProcessor(
-                _videoProcessorEnumerator,
-                RateConversionIndex: 0,
-                ref acquiredProcessor);
-            if (result < 0)
-            {
-                throw new WindowCaptureException(
-                    "CreateVideoProcessor failed. HRESULT: 0x"
-                    + result.ToString("X8", CultureInfo.InvariantCulture));
-            }
-            _videoProcessor = acquiredProcessor;
-        }
-        catch
+            InputFrameFormat = VideoFrameFormat.Progressive,
+            InputFrameRate = new Rational { Numerator = 60, Denominator = 1 },
+            InputWidth = (uint)width,
+            InputHeight = (uint)height,
+            OutputFrameRate = new Rational { Numerator = 60, Denominator = 1 },
+            OutputWidth = (uint)width,
+            OutputHeight = (uint)height,
+            Usage = VideoUsage.PlaybackNormal,
+        };
+
+        ID3D11VideoProcessorEnumerator* acquiredEnumerator = null;
+        var result = _videoDevice->CreateVideoProcessorEnumerator(
+            in contentDescription,
+            ref acquiredEnumerator);
+        ThrowIfFailed(result, "CreateVideoProcessorEnumerator");
+        _videoProcessorEnumerator = acquiredEnumerator;
+    }
+
+    // CreateVideoProcessor (rate-conversion index 0 = identity / progressive)
+    void CreateVideoProcessor()
+    {
+        ID3D11VideoProcessor* acquiredProcessor = null;
+        var result = _videoDevice->CreateVideoProcessor(
+            _videoProcessorEnumerator,
+            RateConversionIndex: 0,
+            ref acquiredProcessor);
+        ThrowIfFailed(result, "CreateVideoProcessor");
+        _videoProcessor = acquiredProcessor;
+    }
+
+    static void ThrowIfFailed(int result, string operation)
+    {
+        if (result < 0)
         {
-            _videoProcessorEnumerator->Release();
-            _videoProcessorEnumerator = null;
-            _videoContext->Release();
-            _videoContext = null;
-            _videoDevice->Release();
-            _videoDevice = null;
-            throw;
+            throw new WindowCaptureException(
+                operation + " failed. HRESULT: 0x"
+                + result.ToString("X8", CultureInfo.InvariantCulture));
         }
     }
 
@@ -235,94 +214,9 @@ public sealed unsafe class D3D11VideoProcessorColorConverter : IDisposable
 
         try
         {
-            // Create input view for the BGRA source (FourCC = 0 → use format from texture)
-            var inputViewDescription = new VideoProcessorInputViewDesc
-            {
-                FourCC = 0,
-                ViewDimension = VpivDimension.Texture2D,
-                Anonymous = new VideoProcessorInputViewDescUnion
-                {
-                    Texture2D = new Tex2DVpiv { MipSlice = 0, ArraySlice = 0 },
-                },
-            };
-
-            {
-                ID3D11VideoProcessorInputView* acquiredInputView = null;
-                var result = _videoDevice->CreateVideoProcessorInputView(
-                    (ID3D11Resource*)sourceTexture,
-                    _videoProcessorEnumerator,
-                    in inputViewDescription,
-                    ref acquiredInputView);
-                if (result < 0)
-                {
-                    throw new WindowCaptureException(
-                        "CreateVideoProcessorInputView failed. HRESULT: 0x"
-                        + result.ToString("X8", CultureInfo.InvariantCulture));
-                }
-                inputView = acquiredInputView;
-            }
-
-            // Create output view for the NV12 destination (array slice = arrayIndex)
-            var outputViewDescription = new VideoProcessorOutputViewDesc
-            {
-                ViewDimension = VpovDimension.Texture2Darray,
-                Anonymous = new VideoProcessorOutputViewDescUnion
-                {
-                    Texture2DArray = new Tex2DArrayVpov
-                    {
-                        MipSlice = 0,
-                        FirstArraySlice = (uint)arrayIndex,
-                        ArraySize = 1,
-                    },
-                },
-            };
-
-            {
-                ID3D11VideoProcessorOutputView* acquiredOutputView = null;
-                var result = _videoDevice->CreateVideoProcessorOutputView(
-                    (ID3D11Resource*)destinationTexture,
-                    _videoProcessorEnumerator,
-                    in outputViewDescription,
-                    ref acquiredOutputView);
-                if (result < 0)
-                {
-                    throw new WindowCaptureException(
-                        "CreateVideoProcessorOutputView failed. HRESULT: 0x"
-                        + result.ToString("X8", CultureInfo.InvariantCulture));
-                }
-                outputView = acquiredOutputView;
-            }
-
-            // Configure the stream: progressive, single frame, no past/future frames
-            var stream = new VideoProcessorStream
-            {
-                Enable = new Bool32(true),
-                OutputIndex = 0,
-                InputFrameOrField = 0,
-                PastFrames = 0,
-                FutureFrames = 0,
-                PpPastSurfaces = null,
-                PInputSurface = inputView,
-                PpFutureSurfaces = null,
-                PpPastSurfacesRight = null,
-                PInputSurfaceRight = null,
-                PpFutureSurfacesRight = null,
-            };
-
-            var bltResult = _videoContext->VideoProcessorBlt(
-                _videoProcessor,
-                outputView,
-                OutputFrame: 0,
-                StreamCount: 1,
-                &stream);
-
-            if (bltResult < 0)
-            {
-                throw new WindowCaptureException(
-                    "VideoProcessorBlt failed. HRESULT: 0x"
-                    + bltResult.ToString("X8", CultureInfo.InvariantCulture));
-            }
-
+            inputView = CreateInputView(sourceTexture);
+            outputView = CreateOutputView(destinationTexture, arrayIndex);
+            BlitToOutput(inputView, outputView);
         }
         finally
         {
@@ -337,13 +231,95 @@ public sealed unsafe class D3D11VideoProcessorColorConverter : IDisposable
         }
     }
 
+    // Create input view for the BGRA source (FourCC = 0 → use format from texture)
+    ID3D11VideoProcessorInputView* CreateInputView(ID3D11Texture2D* sourceTexture)
+    {
+        var inputViewDescription = new VideoProcessorInputViewDesc
+        {
+            FourCC = 0,
+            ViewDimension = VpivDimension.Texture2D,
+            Anonymous = new VideoProcessorInputViewDescUnion
+            {
+                Texture2D = new Tex2DVpiv { MipSlice = 0, ArraySlice = 0 },
+            },
+        };
+
+        ID3D11VideoProcessorInputView* acquiredInputView = null;
+        var result = _videoDevice->CreateVideoProcessorInputView(
+            (ID3D11Resource*)sourceTexture,
+            _videoProcessorEnumerator,
+            in inputViewDescription,
+            ref acquiredInputView);
+        ThrowIfFailed(result, "CreateVideoProcessorInputView");
+        return acquiredInputView;
+    }
+
+    // Create output view for the NV12 destination (array slice = arrayIndex)
+    ID3D11VideoProcessorOutputView* CreateOutputView(ID3D11Texture2D* destinationTexture, int arrayIndex)
+    {
+        var outputViewDescription = new VideoProcessorOutputViewDesc
+        {
+            ViewDimension = VpovDimension.Texture2Darray,
+            Anonymous = new VideoProcessorOutputViewDescUnion
+            {
+                Texture2DArray = new Tex2DArrayVpov
+                {
+                    MipSlice = 0,
+                    FirstArraySlice = (uint)arrayIndex,
+                    ArraySize = 1,
+                },
+            },
+        };
+
+        ID3D11VideoProcessorOutputView* acquiredOutputView = null;
+        var result = _videoDevice->CreateVideoProcessorOutputView(
+            (ID3D11Resource*)destinationTexture,
+            _videoProcessorEnumerator,
+            in outputViewDescription,
+            ref acquiredOutputView);
+        ThrowIfFailed(result, "CreateVideoProcessorOutputView");
+        return acquiredOutputView;
+    }
+
+    void BlitToOutput(ID3D11VideoProcessorInputView* inputView, ID3D11VideoProcessorOutputView* outputView)
+    {
+        // Configure the stream: progressive, single frame, no past/future frames
+        var stream = new VideoProcessorStream
+        {
+            Enable = new Bool32(true),
+            OutputIndex = 0,
+            InputFrameOrField = 0,
+            PastFrames = 0,
+            FutureFrames = 0,
+            PpPastSurfaces = null,
+            PInputSurface = inputView,
+            PpFutureSurfaces = null,
+            PpPastSurfacesRight = null,
+            PInputSurfaceRight = null,
+            PpFutureSurfacesRight = null,
+        };
+
+        var bltResult = _videoContext->VideoProcessorBlt(
+            _videoProcessor,
+            outputView,
+            OutputFrame: 0,
+            StreamCount: 1,
+            &stream);
+        ThrowIfFailed(bltResult, "VideoProcessorBlt");
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
-        // Release in reverse-acquisition order: processor → enumerator → videoContext → videoDevice
+        ReleaseNativeObjects();
+    }
+
+    // Release in reverse-acquisition order: processor → enumerator → videoContext → videoDevice
+    void ReleaseNativeObjects()
+    {
         if (_videoProcessor != null)
         {
             _videoProcessor->Release();

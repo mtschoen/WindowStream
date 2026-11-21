@@ -54,11 +54,11 @@ public sealed class NvencInitSmokeTests
                         0u,
                         null);
                 }
-                var textureFrame = CapturedFrame.FromTexture(
+                var textureFrame = CapturedFrame.FromTexture(new FrameLayout(
                     widthPixels: options.WidthPixels,
                     heightPixels: options.HeightPixels,
                     rowStrideBytes: options.WidthPixels,
-                    pixelFormat: PixelFormat.Nv12,
+                    pixelFormat: PixelFormat.Nv12),
                     presentationTimestampMicroseconds: frameIndex * 33_333,
                     nativeTexturePointer: poolTexturePointer,
                     textureArrayIndex: poolSubresourceIndex);

@@ -18,33 +18,23 @@ static class WindowEnumerationFilters
             "ApplicationFrameWindow",
         };
 
-    public static bool PassesFilters(
-        bool isVisible,
-        string title,
-        string className,
-        int widthPixels,
-        int heightPixels,
-        uint windowStyle,
-        uint extendedWindowStyle,
-        bool hasOwner,
-        int clientWidthPixels,
-        int clientHeightPixels)
+    public static bool PassesFilters(WindowFilterCandidate candidate)
     {
-        if (!isVisible) return false;
-        if (string.IsNullOrWhiteSpace(title)) return false;
-        if (ExcludedClassNames.Contains(className)) return false;
-        if (widthPixels <= 0) return false;
-        if (heightPixels <= 0) return false;
-        if ((extendedWindowStyle & ToolWindowExtendedStyle) != 0) return false;
+        if (!candidate.IsVisible) return false;
+        if (string.IsNullOrWhiteSpace(candidate.Title)) return false;
+        if (ExcludedClassNames.Contains(candidate.ClassName)) return false;
+        if (candidate.WidthPixels <= 0) return false;
+        if (candidate.HeightPixels <= 0) return false;
+        if ((candidate.ExtendedWindowStyle & ToolWindowExtendedStyle) != 0) return false;
 
-        var hasCaption = (windowStyle & CaptionStyle) == CaptionStyle;
-        var isApplicationWindow = (extendedWindowStyle & ApplicationWindowExtendedStyle) != 0;
+        var hasCaption = (candidate.WindowStyle & CaptionStyle) == CaptionStyle;
+        var isApplicationWindow = (candidate.ExtendedWindowStyle & ApplicationWindowExtendedStyle) != 0;
         if (!hasCaption && !isApplicationWindow) return false;
 
-        var isPopup = (windowStyle & PopupStyle) != 0;
-        if (hasOwner && isPopup) return false;
-        if (clientWidthPixels < MinimumClientDimensionPixels) return false;
-        if (clientHeightPixels < MinimumClientDimensionPixels) return false;
+        var isPopup = (candidate.WindowStyle & PopupStyle) != 0;
+        if (candidate.HasOwner && isPopup) return false;
+        if (candidate.ClientWidthPixels < MinimumClientDimensionPixels) return false;
+        if (candidate.ClientHeightPixels < MinimumClientDimensionPixels) return false;
         return true;
     }
 }

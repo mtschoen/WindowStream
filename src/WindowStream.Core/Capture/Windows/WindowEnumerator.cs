@@ -22,17 +22,19 @@ public sealed class WindowEnumerator : IWindowEnumerator
             var hasOwner = _win32Api.HasOwnerWindow(handle);
             var clientSize = _win32Api.GetWindowClientSize(handle);
 
-            if (!WindowEnumerationFilters.PassesFilters(
-                visible,
-                title,
-                className,
-                size.widthPixels,
-                size.heightPixels,
-                windowStyle,
-                extendedWindowStyle,
-                hasOwner,
-                clientSize.widthPixels,
-                clientSize.heightPixels))
+            if (!WindowEnumerationFilters.PassesFilters(new WindowFilterCandidate
+            {
+                IsVisible = visible,
+                Title = title,
+                ClassName = className,
+                WidthPixels = size.widthPixels,
+                HeightPixels = size.heightPixels,
+                WindowStyle = windowStyle,
+                ExtendedWindowStyle = extendedWindowStyle,
+                HasOwner = hasOwner,
+                ClientWidthPixels = clientSize.widthPixels,
+                ClientHeightPixels = clientSize.heightPixels,
+            }))
             {
                 continue;
             }

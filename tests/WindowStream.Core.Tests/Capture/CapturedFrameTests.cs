@@ -97,11 +97,11 @@ public sealed class CapturedFrameTests
     [Fact]
     public void FromTexture_PopulatesAllProperties()
     {
-        var frame = CapturedFrame.FromTexture(
+        var frame = CapturedFrame.FromTexture(new FrameLayout(
             widthPixels: 1920,
             heightPixels: 1080,
             rowStrideBytes: 1920,
-            pixelFormat: PixelFormat.Nv12,
+            pixelFormat: PixelFormat.Nv12),
             presentationTimestampMicroseconds: 1_000_000,
             nativeTexturePointer: 0x12345678,
             textureArrayIndex: 3);
@@ -121,42 +121,42 @@ public sealed class CapturedFrameTests
     public void FromTexture_RejectsZeroPointer()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                1, 1, 4, PixelFormat.Bgra32, 0, 0, 0));
+            CapturedFrame.FromTexture(new FrameLayout(
+                1, 1, 4, PixelFormat.Bgra32), 0, 0, 0));
     }
 
     [Fact]
     public void FromTexture_RejectsNegativeArrayIndex()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                1, 1, 4, PixelFormat.Bgra32, 0, 1, -1));
+            CapturedFrame.FromTexture(new FrameLayout(
+                1, 1, 4, PixelFormat.Bgra32), 0, 1, -1));
     }
 
     [Fact]
     public void FromTexture_RejectsNonPositiveDimensions()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                0, 1, 4, PixelFormat.Bgra32, 0, 1, 0));
+            CapturedFrame.FromTexture(new FrameLayout(
+                0, 1, 4, PixelFormat.Bgra32), 0, 1, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                1, 0, 4, PixelFormat.Bgra32, 0, 1, 0));
+            CapturedFrame.FromTexture(new FrameLayout(
+                1, 0, 4, PixelFormat.Bgra32), 0, 1, 0));
     }
 
     [Fact]
     public void FromTexture_RejectsStrideSmallerThanRow()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                10, 2, 4, PixelFormat.Bgra32, 0, 1, 0));
+            CapturedFrame.FromTexture(new FrameLayout(
+                10, 2, 4, PixelFormat.Bgra32), 0, 1, 0));
     }
 
     [Fact]
     public void FromTexture_RejectsNegativeTimestamp()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CapturedFrame.FromTexture(
-                1, 1, 4, PixelFormat.Bgra32, -1, 1, 0));
+            CapturedFrame.FromTexture(new FrameLayout(
+                1, 1, 4, PixelFormat.Bgra32), -1, 1, 0));
     }
 }

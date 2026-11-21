@@ -113,11 +113,11 @@ public sealed class FakeVideoEncoderTests
         await using var encoder = new FakeVideoEncoder();
         encoder.Configure(new EncoderOptions(2, 2, 30, 1_000_000, 30, 2));
 
-        var textureFrame = CapturedFrame.FromTexture(
+        var textureFrame = CapturedFrame.FromTexture(new FrameLayout(
             widthPixels: 2,
             heightPixels: 2,
             rowStrideBytes: 2,
-            pixelFormat: PixelFormat.Nv12,
+            pixelFormat: PixelFormat.Nv12),
             presentationTimestampMicroseconds: 12_345,
             nativeTexturePointer: 0x12345678,
             textureArrayIndex: 0);

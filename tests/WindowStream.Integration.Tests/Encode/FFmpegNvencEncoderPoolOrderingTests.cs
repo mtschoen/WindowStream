@@ -44,22 +44,22 @@ public sealed class FFmpegNvencEncoderPoolOrderingTests
             // Acquire two distinct pool textures.
             encoder.AcquireFrameTexture(out var texturePointerA, out var subresourceIndexA);
             CopyPatternInto(deviceManager, patternTexturePointer, texturePointerA, subresourceIndexA);
-            var frameA = CapturedFrame.FromTexture(
+            var frameA = CapturedFrame.FromTexture(new FrameLayout(
                 widthPixels: WidthPixels,
                 heightPixels: HeightPixels,
                 rowStrideBytes: WidthPixels,
-                pixelFormat: PixelFormat.Nv12,
+                pixelFormat: PixelFormat.Nv12),
                 presentationTimestampMicroseconds: 0,
                 nativeTexturePointer: texturePointerA,
                 textureArrayIndex: subresourceIndexA);
 
             encoder.AcquireFrameTexture(out var texturePointerB, out var subresourceIndexB);
             CopyPatternInto(deviceManager, patternTexturePointer, texturePointerB, subresourceIndexB);
-            var frameB = CapturedFrame.FromTexture(
+            var frameB = CapturedFrame.FromTexture(new FrameLayout(
                 widthPixels: WidthPixels,
                 heightPixels: HeightPixels,
                 rowStrideBytes: WidthPixels,
-                pixelFormat: PixelFormat.Nv12,
+                pixelFormat: PixelFormat.Nv12),
                 presentationTimestampMicroseconds: 33_333,
                 nativeTexturePointer: texturePointerB,
                 textureArrayIndex: subresourceIndexB);
@@ -113,11 +113,11 @@ public sealed class FFmpegNvencEncoderPoolOrderingTests
             // Acquire frame B and encode normally.
             encoder.AcquireFrameTexture(out var texturePointerB, out var subresourceIndexB);
             CopyPatternInto(deviceManager, patternTexturePointer, texturePointerB, subresourceIndexB);
-            var frameB = CapturedFrame.FromTexture(
+            var frameB = CapturedFrame.FromTexture(new FrameLayout(
                 widthPixels: WidthPixels,
                 heightPixels: HeightPixels,
                 rowStrideBytes: WidthPixels,
-                pixelFormat: PixelFormat.Nv12,
+                pixelFormat: PixelFormat.Nv12),
                 presentationTimestampMicroseconds: 0,
                 nativeTexturePointer: texturePointerB,
                 textureArrayIndex: subresourceIndexB);
@@ -197,11 +197,11 @@ public sealed class FFmpegNvencEncoderPoolOrderingTests
 
                 encoder.AcquireFrameTexture(out var poolTexturePointer, out var poolSubresourceIndex);
                 CopyPatternInto(deviceManager, patternTexturePointer, poolTexturePointer, poolSubresourceIndex);
-                var textureFrame = CapturedFrame.FromTexture(
+                var textureFrame = CapturedFrame.FromTexture(new FrameLayout(
                     widthPixels: WidthPixels,
                     heightPixels: HeightPixels,
                     rowStrideBytes: WidthPixels,
-                    pixelFormat: PixelFormat.Nv12,
+                    pixelFormat: PixelFormat.Nv12),
                     presentationTimestampMicroseconds: frameIndex * frameDurationMicroseconds,
                     nativeTexturePointer: poolTexturePointer,
                     textureArrayIndex: poolSubresourceIndex);
