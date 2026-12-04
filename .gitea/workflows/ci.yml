@@ -197,6 +197,28 @@ jobs:
               exit 1
             }
           done
+      - name: Fetch pinned timing reporter
+        id: timing_fetch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        env:
+          REPORTER_SHA: ${{ vars.TIMING_REPORT_SHA }}
+        run: |
+          set -eu
+          [[ "$REPORTER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          directory=$(mktemp -d "${RUNNER_TEMP:-$PWD}/timings.XXXXXXXX")
+          curl --fail --silent --show-error \
+            "https://gitea.fleet.sticktoitive.net/schoen/schoen-lab/raw/commit/$REPORTER_SHA/ci/timing_report.py" \
+            --output "$directory/timing_report.py"
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+      - name: Stamp job start
+        id: timing_start
+        if: steps.timing_fetch.outcome == 'success'
+        continue-on-error: true
+        env:
+          DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
+        run: python3 "$DIRECTORY/timing_report.py" --write-start-stamp "$DIRECTORY/start.json"
       - name: Compile, unit test, and verify coverage (both flavors)
         working-directory: viewer/WindowStreamViewer
         # Mirrors AGENTS.md "Building on Linux": both flavors must compile, both flavors' unit
@@ -209,6 +231,35 @@ jobs:
           ./gradlew :app:compilePortableDebugKotlin :app:compileGxrDebugKotlin \
             :app:compilePortableDebugAndroidTestKotlin :app:compileGxrDebugAndroidTestKotlin \
             :app:testPortableDebugUnitTest :app:testGxrDebugUnitTest :app:koverVerify
+      - name: Write test timings even if tests failed
+        id: timing_report
+        if: always() && steps.timing_start.outcome == 'success'
+        continue-on-error: true
+        env:
+          DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
+          JOB_CONTEXT: ${{ github.workflow }} / Viewer (Android/Gradle) (${{ github.event_name }})
+        run: |
+          for flavor in testPortableDebugUnitTest testGxrDebugUnitTest; do
+            mkdir -p "$DIRECTORY/test-results/$flavor"
+            for result in viewer/WindowStreamViewer/app/build/test-results/"$flavor"/TEST-*.xml; do
+              [[ -e "$result" ]] || continue
+              cp "$result" "$DIRECTORY/test-results/$flavor/$flavor-$(basename "$result")"
+            done
+          done
+          python3 "$DIRECTORY/timing_report.py" \
+            --artifact-dir "$DIRECTORY/test-results" \
+            --junit-glob 'testPortableDebugUnitTest/*.xml' \
+            --junit-glob 'testGxrDebugUnitTest/*.xml' \
+            --job-name "$JOB_CONTEXT" --start-stamp "$DIRECTORY/start.json" \
+            --output "$DIRECTORY/ci-timings.json"
+      - name: Upload test timings
+        if: always() && steps.timing_report.outcome == 'success'
+        continue-on-error: true
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+        with:
+          name: ci-timings-viewer
+          path: ${{ steps.timing_fetch.outputs.directory }}/ci-timings.json
+          retention-days: 7
 
   lint-markdown:
     name: Markdown lint
