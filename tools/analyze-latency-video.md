@@ -127,8 +127,12 @@ instrumentation).
 
 No neural networks, no EasyOCR, no PyTorch.
 
-Requires a monospace font for template generation (checked in order):
-`CascadiaMono.ttf`, `consola.ttf`, `cour.ttf` from `C:\Windows\Fonts\`.
+Green counters match both `CascadiaMono.ttf` and `consola.ttf` when
+installed in the Windows Fonts directory, keeping the first font's reading
+unless the second improves whole-counter confidence beyond a small margin.
+White timestamps match only the first usable font in that order. If neither
+font is installed, both modes use `cour.ttf` when available, otherwise
+Pillow's default font.
 
 ## Troubleshooting
 

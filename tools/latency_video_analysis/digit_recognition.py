@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -20,11 +19,15 @@ from latency_video_analysis.green_digit_detection import (
 # strip more glow but may lose dim pixels; lower thresholds preserve more
 # but cause digit merging. We try high-to-low and pick the best result.
 _ADAPTIVE_THRESHOLDS = [200, 180, 160, 140, 120]
+_GLYPHS_PER_FONT = 10
+_ALTERNATE_FONT_CONFIDENCE_MARGIN = 0.03
 
 
 def recognize_digit(
     digit_image: np.ndarray,
     templates: DigitTemplates,
+    *,
+    primary_font_only: bool = False,
 ) -> tuple[str, float]:
     """Recognize a single digit from a binary mask crop.
 
@@ -53,7 +56,10 @@ def recognize_digit(
         )
         _, binarized = cv2.threshold(resized, 80, 255, cv2.THRESH_BINARY)
 
-        for digit_char, template in templates.templates[height].items():
+        variants = templates.templates[height]
+        if primary_font_only:
+            variants = variants[:_GLYPHS_PER_FONT]
+        for digit_char, template in variants:
             template_height, template_width = template.shape[:2]
             compare_height = max(template_height, binarized.shape[0])
             compare_width = max(template_width, binarized.shape[1])
@@ -100,7 +106,7 @@ def _try_recognize_at_threshold(
     frame: np.ndarray,
     threshold: int,
     templates: DigitTemplates,
-) -> tuple[Optional[int], float, np.ndarray]:
+) -> tuple[int | None, float, np.ndarray]:
     """Try to recognize digits within a cluster at a specific green threshold.
 
     Returns (frame_number, avg_confidence, cropped_mask).
@@ -157,23 +163,29 @@ def _try_recognize_at_threshold(
         return (None, 0.0, mask)
 
 
-def recognize_cluster(
+def _split_templates_by_font(templates: DigitTemplates) -> list[DigitTemplates]:
+    variant_counts = [len(variants) for variants in templates.templates.values()]
+    maximum_variants = max(max(variant_counts, default=0), _GLYPHS_PER_FONT)
+    return [
+        DigitTemplates(
+            templates={
+                height: variants[start_index : start_index + _GLYPHS_PER_FONT]
+                for height, variants in templates.templates.items()
+            },
+            heights=templates.heights,
+        )
+        for start_index in range(0, maximum_variants, _GLYPHS_PER_FONT)
+    ]
+
+
+def _best_cluster_reading(
     cluster: DigitCluster,
     frame: np.ndarray,
     templates: DigitTemplates,
-    debug_directory: Optional[Path] = None,
-    frame_index: int = 0,
-) -> tuple[Optional[int], float]:
-    """Recognize the frame number from a digit cluster.
-
-    Tries multiple green thresholds adaptively (200→120). The decoded panel
-    (perspective-warped, glow-blurred from the camera) typically needs
-    higher thresholds than the crisp source panel. We pick the result with
-    the highest average confidence.
-    """
-    best_number: Optional[int] = None
+) -> tuple[int | None, float, np.ndarray | None]:
+    best_number: int | None = None
     best_confidence: float = 0.0
-    best_mask: Optional[np.ndarray] = None
+    best_mask: np.ndarray | None = None
 
     for threshold in _ADAPTIVE_THRESHOLDS:
         frame_number, confidence, mask = _try_recognize_at_threshold(
@@ -186,6 +198,46 @@ def recognize_cluster(
             best_number = frame_number
             best_confidence = confidence
             best_mask = mask
+
+    return (best_number, best_confidence, best_mask)
+
+
+def recognize_cluster(
+    cluster: DigitCluster,
+    frame: np.ndarray,
+    templates: DigitTemplates,
+    debug_directory: Path | None = None,
+    frame_index: int = 0,
+) -> tuple[int | None, float]:
+    """Recognize the frame number from a digit cluster.
+
+    Tries multiple green thresholds adaptively (200 to 120) per font template
+    set, keeping the first font's reading unless an alternate font improves
+    whole-counter confidence beyond a small margin.
+    """
+    font_template_sets = _split_templates_by_font(templates)
+    best_number, best_confidence, best_mask = _best_cluster_reading(
+        cluster,
+        frame,
+        font_template_sets[0],
+    )
+
+    # When the first font found no reading, best_confidence is 0.0 and any
+    # accepted alternate reading exceeds 0.35, so the same margin check promotes it.
+    for alternate_templates in font_template_sets[1:]:
+        alternate_number, alternate_confidence, alternate_mask = _best_cluster_reading(
+            cluster,
+            frame,
+            alternate_templates,
+        )
+        if (
+            alternate_number is not None
+            and alternate_confidence
+            > best_confidence + _ALTERNATE_FONT_CONFIDENCE_MARGIN
+        ):
+            best_number = alternate_number
+            best_confidence = alternate_confidence
+            best_mask = alternate_mask
 
     if debug_directory is not None and best_mask is not None and best_mask.size > 0:
         debug_path = (

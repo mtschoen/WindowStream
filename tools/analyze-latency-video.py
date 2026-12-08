@@ -100,10 +100,8 @@ def main() -> int:
 
     emit("Generating digit templates...")
     templates = DigitTemplates.generate()
-    emit(
-        f"  {len(templates.heights)} scales x 10 digits "
-        f"= {len(templates.heights) * 10} templates"
-    )
+    template_count = sum(len(variants) for variants in templates.templates.values())
+    emit(f"  {template_count} templates across {len(templates.heights)} scales")
     emit()
 
     # Detect input type

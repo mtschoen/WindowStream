@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass, field
-from typing import Optional
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,13 +13,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from latency_video_analysis.console_output import emit
 
-# Font search order matches latency-clock.html CSS:
-#   'Cascadia Mono', 'Consolas', 'Menlo', monospace
-_FONT_CANDIDATES = [
-    r"C:\Windows\Fonts\CascadiaMono.ttf",
-    r"C:\Windows\Fonts\consola.ttf",
-    r"C:\Windows\Fonts\cour.ttf",  # Courier New fallback
-]
+# Match both Windows fonts named by latency-clock.html, retaining CSS tie order.
+_FONT_CANDIDATES = ("CascadiaMono.ttf", "consola.ttf")
 
 # Template heights to generate (pixels). Green-mode digits are ~30-120px tall;
 # white timestamp digits can be 140-200px. We generate templates across a wide
@@ -27,11 +22,15 @@ _FONT_CANDIDATES = [
 _TEMPLATE_HEIGHTS = [20, 28, 36, 44, 52, 64, 80, 100, 120, 150, 180]
 
 
-def _find_font_path() -> Optional[str]:
-    for candidate in _FONT_CANDIDATES:
-        if os.path.exists(candidate):
-            return candidate
-    return None
+def _find_font_paths() -> list[Path]:
+    windows_directory = os.environ.get("WINDIR")
+    if not windows_directory:
+        return []
+    font_directory = Path(windows_directory) / "Fonts"
+    candidates = [font_directory / name for name in _FONT_CANDIDATES]
+    paths = [candidate for candidate in candidates if candidate.is_file()]
+    fallback = font_directory / "cour.ttf"
+    return paths or ([fallback] if fallback.is_file() else [])
 
 
 def _render_digit(digit: str, font: ImageFont.FreeTypeFont, height: int) -> np.ndarray:
@@ -67,15 +66,15 @@ def _render_digit(digit: str, font: ImageFont.FreeTypeFont, height: int) -> np.n
 
 @dataclass
 class DigitTemplates:
-    """Pre-rendered digit templates at multiple scales."""
+    """Pre-rendered digit variants by scale, in blocks of ten per font."""
 
-    templates: dict[int, dict[str, np.ndarray]] = field(default_factory=dict)
+    templates: dict[int, list[tuple[str, np.ndarray]]] = field(default_factory=dict)
     heights: list[int] = field(default_factory=list)
 
     @classmethod
-    def generate(cls) -> "DigitTemplates":
-        font_path = _find_font_path()
-        if font_path is None:
+    def generate(cls) -> DigitTemplates:
+        font_paths = _find_font_paths()
+        if not font_paths:
             emit(
                 "Warning: No monospace font found; using Pillow default.",
                 file=sys.stderr,
@@ -86,16 +85,19 @@ class DigitTemplates:
 
         for height in _TEMPLATE_HEIGHTS:
             font_size = int(height * 1.4)
-            if font_path:
+            fonts = []
+            for font_path in font_paths:
                 try:
-                    font = ImageFont.truetype(font_path, font_size)
-                except IOError:
-                    font = ImageFont.load_default()
-            else:
-                font = ImageFont.load_default()
+                    fonts.append(ImageFont.truetype(font_path, font_size))
+                except OSError:
+                    continue
+            if not fonts:
+                fonts.append(ImageFont.load_default())
 
-            result.templates[height] = {}
-            for digit in "0123456789":
-                result.templates[height][digit] = _render_digit(digit, font, height)
+            result.templates[height] = [
+                (digit, _render_digit(digit, font, height))
+                for font in fonts
+                for digit in "0123456789"
+            ]
 
         return result

@@ -161,7 +161,9 @@ def recognize_timestamp_in_region(
         confidences: list[float] = []
         for x, y, w, h, _ in digit_rects:
             crop = mask[y : y + h, x : x + w]
-            digit_char, confidence = recognize_digit(crop, templates)
+            digit_char, confidence = recognize_digit(
+                crop, templates, primary_font_only=True
+            )
             digits.append(digit_char)
             confidences.append(confidence)
 
