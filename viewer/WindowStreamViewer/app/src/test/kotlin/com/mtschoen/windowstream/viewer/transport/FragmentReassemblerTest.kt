@@ -237,6 +237,56 @@ class FragmentReassemblerTest {
     }
 
     @Test
+    fun `conflicting presentation timestamp for existing partial sequence is rejected`() {
+        val now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val firstPacket = makePacket(1, 56, 1000, 0, 0, 2, byteArrayOf(1))
+        val conflictingPacket = makePacket(1, 56, 2000, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(9))
+        val secondPacket = makePacket(1, 56, 1000, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(2))
+
+        assertNull(reassembler.offer(PacketHeader.parse(firstPacket, firstPacket.size)))
+        // A fragment whose timestamp contradicts the buffered frame is dropped, not stored
+        assertNull(reassembler.offer(PacketHeader.parse(conflictingPacket, conflictingPacket.size)))
+        val frame = reassembler.offer(PacketHeader.parse(secondPacket, secondPacket.size))
+        assertEquals(1000L, frame?.presentationTimestampMicroseconds)
+        assertEquals(listOf<Byte>(1, 2), frame?.payload?.toList())
+    }
+
+    @Test
+    fun `conflicting idr flag for existing non-idr partial sequence is rejected`() {
+        val now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val firstPacket = makePacket(1, 57, 0, 0, 0, 2, byteArrayOf(1))
+        val conflictingPacket = makePacket(
+            1, 57, 0, PacketHeader.FLAG_IDR_FRAME or PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(9)
+        )
+        val secondPacket = makePacket(1, 57, 0, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(2))
+
+        assertNull(reassembler.offer(PacketHeader.parse(firstPacket, firstPacket.size)))
+        assertNull(reassembler.offer(PacketHeader.parse(conflictingPacket, conflictingPacket.size)))
+        val frame = reassembler.offer(PacketHeader.parse(secondPacket, secondPacket.size))
+        assertEquals(false, frame?.isIdrFrame)
+        assertEquals(listOf<Byte>(1, 2), frame?.payload?.toList())
+    }
+
+    @Test
+    fun `conflicting non-idr flag for existing idr partial sequence is rejected`() {
+        val now = 0L
+        val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }
+        val firstPacket = makePacket(1, 58, 0, PacketHeader.FLAG_IDR_FRAME, 0, 2, byteArrayOf(1))
+        val conflictingPacket = makePacket(1, 58, 0, PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(9))
+        val secondPacket = makePacket(
+            1, 58, 0, PacketHeader.FLAG_IDR_FRAME or PacketHeader.FLAG_LAST_FRAGMENT, 1, 2, byteArrayOf(2)
+        )
+
+        assertNull(reassembler.offer(PacketHeader.parse(firstPacket, firstPacket.size)))
+        assertNull(reassembler.offer(PacketHeader.parse(conflictingPacket, conflictingPacket.size)))
+        val frame = reassembler.offer(PacketHeader.parse(secondPacket, secondPacket.size))
+        assertEquals(true, frame?.isIdrFrame)
+        assertEquals(listOf<Byte>(1, 2), frame?.payload?.toList())
+    }
+
+    @Test
     fun `sparse fragment storage handles single fragment with large fragmentTotal without memory explosion`() {
         var now = 0L
         val reassembler = FragmentReassembler(timeoutMilliseconds = 500) { now }

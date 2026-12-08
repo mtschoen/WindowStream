@@ -11,7 +11,7 @@ class FragmentReassembler(
         val presentationTimestampMicroseconds: Long,
         val fragmentTotal: Int,
         val fragments: MutableMap<Int, ByteArray> = HashMap(),
-        var isIdrFrame: Boolean,
+        val isIdrFrame: Boolean,
         val createdAtMilliseconds: Long
     )
 
@@ -37,7 +37,10 @@ class FragmentReassembler(
                 isIdrFrame = header.isIdrFrame,
                 createdAtMilliseconds = currentTimeMilliseconds()
             ).also { partialsByKey[key] = it }
-        } else if (partial.fragmentTotal != header.fragmentTotal) {
+        } else if (partial.fragmentTotal != header.fragmentTotal
+            || partial.presentationTimestampMicroseconds != header.presentationTimestampMicroseconds
+            || partial.isIdrFrame != header.isIdrFrame
+        ) {
             return@synchronized null
         }
 
@@ -47,7 +50,6 @@ class FragmentReassembler(
         val payloadCopy = ByteArray(header.payloadLength)
         header.copyPayloadInto(payloadCopy, 0)
         partial.fragments[header.fragmentIndex] = payloadCopy
-        if (header.isIdrFrame) partial.isIdrFrame = true
 
         if (partial.fragments.size < partial.fragmentTotal) return@synchronized null
 
