@@ -41,7 +41,10 @@ public sealed class NalReassembler
                     now);
                 _buffers[key] = buffer;
             }
-            else if (now - buffer.FirstSeenAt > _reassemblyTimeout)
+            else if (buffer.FragmentTotal != header.FragmentTotal
+                || buffer.PresentationTimestampMicroseconds != header.PresentationTimestampMicroseconds
+                || buffer.IsIdrFrame != header.IsIdrFrame
+                || now - buffer.FirstSeenAt > _reassemblyTimeout)
             {
                 return null;
             }
@@ -85,20 +88,20 @@ public sealed class NalReassembler
     sealed class FragmentBuffer
     {
         readonly Dictionary<int, byte[]> _fragments = new();
-        readonly int _fragmentTotal;
 
         public FragmentBuffer(int fragmentTotal, bool isIdrFrame, ulong presentationTimestampMicroseconds, DateTimeOffset firstSeenAt)
         {
-            _fragmentTotal = fragmentTotal;
+            FragmentTotal = fragmentTotal;
             IsIdrFrame = isIdrFrame;
             PresentationTimestampMicroseconds = presentationTimestampMicroseconds;
             FirstSeenAt = firstSeenAt;
         }
 
+        public int FragmentTotal { get; }
         public bool IsIdrFrame { get; }
         public ulong PresentationTimestampMicroseconds { get; }
         public DateTimeOffset FirstSeenAt { get; }
-        public bool IsComplete => _fragments.Count == _fragmentTotal;
+        public bool IsComplete => _fragments.Count == FragmentTotal;
 
         public bool AddFragment(int index, byte[] payload)
         {
@@ -108,14 +111,14 @@ public sealed class NalReassembler
         public byte[] Concatenate()
         {
             var totalLength = 0;
-            for (var i = 0; i < _fragmentTotal; i++)
+            for (var i = 0; i < FragmentTotal; i++)
             {
                 totalLength += _fragments[i].Length;
             }
 
             var result = new byte[totalLength];
             var cursor = 0;
-            for (var i = 0; i < _fragmentTotal; i++)
+            for (var i = 0; i < FragmentTotal; i++)
             {
                 var fragment = _fragments[i];
                 Array.Copy(fragment, 0, result, cursor, fragment.Length);

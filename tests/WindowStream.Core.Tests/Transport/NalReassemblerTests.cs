@@ -61,6 +61,26 @@ public sealed class NalReassemblerTests
         Assert.Equal(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 }, result.Value.NalUnit);
     }
 
+    [Theory]
+    [InlineData(3, 1000, false)]
+    [InlineData(2, 2000, false)]
+    [InlineData(2, 1000, true)]
+    public void ContradictoryFragmentMetadataIsRejectedFinding7(int fragmentTotal, ulong timestamp, bool isIdrFrame)
+    {
+        FakeClock clock = new();
+        NalReassembler reassembler = new(clock, TimeSpan.FromMilliseconds(500));
+        PacketHeader first = new(1, 10, 1000, PacketFlags.None, 0, 2);
+        var contradictoryFlags = PacketFlags.LastFragment | (isIdrFrame ? PacketFlags.IdrFrame : PacketFlags.None);
+        PacketHeader contradictory = new(1, 10, timestamp, contradictoryFlags, 2, (ushort)fragmentTotal);
+        PacketHeader last = new(1, 10, 1000, PacketFlags.LastFragment, 1, 2);
+
+        Assert.Null(reassembler.Offer(first, new byte[] { 0x01 }));
+        Assert.Null(reassembler.Offer(contradictory, new byte[] { 0xFF }));
+        var result = reassembler.Offer(last, new byte[] { 0x02 });
+        Assert.NotNull(result);
+        Assert.Equal(new byte[] { 0x01, 0x02 }, result.Value.NalUnit);
+    }
+
     [Fact]
     public void DuplicateFragmentIsIgnored()
     {
