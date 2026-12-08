@@ -1,5 +1,8 @@
 #if WINDOWS
+using System.Runtime.CompilerServices;
+using FFmpeg.AutoGen;
 using WindowStream.Core.Capture;
+using WindowStream.Core.Capture.Windows;
 using WindowStream.Core.Encode;
 using Xunit;
 
@@ -63,6 +66,29 @@ public sealed class FFmpegNvencEncoderConstructionTests
     {
         await using var encoder = new FFmpegNvencEncoder(new FailingLoader());
         Assert.Throws<EncoderException>(() => encoder.Configure(SampleOptions()));
+    }
+
+    [Fact]
+    public unsafe void CreateHardwareDeviceContext_WithDisposedManager_RejectsBeforeAllocation()
+    {
+        // Skip the hardware constructor; Dispose handles the zero native handles.
+        var manager = (Direct3D11DeviceManager)RuntimeHelpers.GetUninitializedObject(
+            typeof(Direct3D11DeviceManager));
+        manager.Dispose();
+
+        RuntimeHelpers.RunClassConstructor(typeof(ffmpeg).TypeHandle);
+        var originalAllocator = vectors.av_hwdevice_ctx_alloc;
+        try
+        {
+            vectors.av_hwdevice_ctx_alloc = static _ =>
+                throw new InvalidOperationException("Attempted to allocate a hardware context for a disposed manager.");
+            Assert.Throws<ObjectDisposedException>(() =>
+                _ = NvencCodecContextBuilder.CreateHardwareDeviceContext(manager));
+        }
+        finally
+        {
+            vectors.av_hwdevice_ctx_alloc = originalAllocator;
+        }
     }
 
     [Fact]

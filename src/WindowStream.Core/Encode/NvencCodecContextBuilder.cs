@@ -68,6 +68,8 @@ static unsafe class NvencCodecContextBuilder
     /// </summary>
     public static AVBufferRef* CreateHardwareDeviceContext(Direct3D11DeviceManager sharedDeviceManager)
     {
+        var nativeDevicePointer = sharedDeviceManager.NativeDevicePointer;
+        var nativeContextPointer = sharedDeviceManager.NativeContextPointer;
         var deviceContextReference = ffmpeg.av_hwdevice_ctx_alloc(AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA);
         if (deviceContextReference == null)
         {
@@ -77,8 +79,8 @@ static unsafe class NvencCodecContextBuilder
         // d3d11* keeps the Direct3D 11 domain spelling; ReSharper's digit rule would force d3D11.
         // ReSharper disable once InconsistentNaming
         var d3d11DeviceContext = (AVD3D11VADeviceContext*)deviceContext->hwctx;
-        d3d11DeviceContext->device = (ID3D11Device*)(void*)sharedDeviceManager.NativeDevicePointer;
-        d3d11DeviceContext->device_context = (ID3D11DeviceContext*)(void*)sharedDeviceManager.NativeContextPointer;
+        d3d11DeviceContext->device = (ID3D11Device*)(void*)nativeDevicePointer;
+        d3d11DeviceContext->device_context = (ID3D11DeviceContext*)(void*)nativeContextPointer;
         // Increment refcount on the device + context so FFmpeg's eventual release doesn't underflow our ownership.
         // FFmpeg calls Release() on these in av_hwdevice_ctx_free; we want our Direct3D11DeviceManager to retain the
         // canonical reference, so we AddRef here.
