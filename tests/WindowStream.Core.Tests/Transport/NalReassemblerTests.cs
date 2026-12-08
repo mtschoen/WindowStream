@@ -122,8 +122,8 @@ public sealed class NalReassemblerTests
         PacketHeader second = new(1, 10, 100, PacketFlags.LastFragment, 1, 2);
         Assert.Null(reassembler.Offer(first, new byte[] { 0x01 }));
         clock.Advance(TimeSpan.FromMilliseconds(501));
-        // Second fragment arrives too late — reassembler should treat this as a fresh (incomplete) batch
-        // and NOT emit anything.
+        // Second fragment arrives after the timeout: the reassembler drops it without emitting anything
+        // and leaves the expired partial buffer in place until PurgeExpired removes it.
         Assert.Null(reassembler.Offer(second, new byte[] { 0x02 }));
         Assert.Equal(1, reassembler.PurgeExpired());
     }
