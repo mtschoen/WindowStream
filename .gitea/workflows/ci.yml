@@ -68,6 +68,25 @@ jobs:
         run: |
           dotnet test tests/WindowStream.Core.Tests/WindowStream.Core.Tests.csproj -c Release --no-build -v normal
           dotnet test tests/WindowStream.Server.Tests/WindowStream.Server.Tests.csproj -c Release --no-build -v normal
+      - name: Test (headless encoder construction regressions)
+        shell: pwsh
+        # The integration project is built above but its GPU and desktop tests cannot run
+        # on this headless runner. FFmpegNvencEncoderConstructionTests needs neither: it
+        # uses a dummy FFmpeg loader and stubs the native allocator. Run only that class,
+        # fail on any test failure, and fail if the filter stops selecting tests.
+        run: |
+          $resultsDirectory = Join-Path $env:RUNNER_TEMP 'headless-encoder-tests'
+          $resultsFile = 'headless-encoder-construction.trx'
+          dotnet test tests/WindowStream.Integration.Tests/WindowStream.Integration.Tests.csproj -c Release --no-build `
+            --filter "FullyQualifiedName~WindowStream.Integration.Tests.Encode.FFmpegNvencEncoderConstructionTests" `
+            --logger "trx;LogFileName=$resultsFile" --results-directory $resultsDirectory
+          if ($LASTEXITCODE -ne 0) { throw "headless encoder construction tests failed ($LASTEXITCODE)" }
+          $resultsPath = Join-Path $resultsDirectory $resultsFile
+          if (-not (Test-Path -LiteralPath $resultsPath -PathType Leaf)) { throw "no test results at $resultsPath" }
+          [xml]$testRun = Get-Content -LiteralPath $resultsPath
+          $counters = $testRun.TestRun.ResultSummary.Counters
+          Write-Host "headless encoder construction tests: executed=$($counters.executed) passed=$($counters.passed) failed=$($counters.failed)"
+          if ([int]$counters.executed -eq 0) { throw "the headless encoder construction filter selected no tests" }
       - name: Select runner-provisioned jb
         shell: pwsh
         # Selects the jb (JetBrains.ReSharper.GlobalTools) the runner provisions at the
